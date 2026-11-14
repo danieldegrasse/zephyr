@@ -11,9 +11,15 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/regulator.h>
+#include <zephyr/logging/log.h>
 #include <zephyr/spinlock.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
+#ifdef CONFIG_ALIF_SE_SERVICE
+#include <alif_se_service.h>
+#endif
+
+LOG_MODULE_REGISTER(regulator_alif_phy, CONFIG_REGULATOR_LOG_LEVEL);
 
 /* PHY switch control bits, relative to en-offset */
 #define PHY_PWR_MASK BIT(0)
@@ -37,6 +43,59 @@ struct regulator_alif_phy_data {
 #define DEV_DATA(dev) ((struct regulator_alif_phy_data *)((dev)->data))
 #define DEV_CFG(dev)  ((struct regulator_alif_phy_config *)((dev)->config))
 
+#ifdef CONFIG_ALIF_SE_SERVICE
+static int regulator_alif_phy_offset_to_id(uint8_t en_offset)
+{
+	switch (en_offset) {
+	/* These correspond to offsets in the VBAT_PWR_CTRL register */
+	case DT_PROP(DT_CHILD(DT_DRV_INST(0), mipi_tx_dphy), en_offset):
+		return MIPI_TX_DPHY;
+	case DT_PROP(DT_CHILD(DT_DRV_INST(0), mipi_rx_dphy), en_offset):
+		return MIPI_RX_DPHY;
+	case DT_PROP(DT_CHILD(DT_DRV_INST(0), mipi_pll_dphy), en_offset):
+		return MIPI_PLL_DPHY;
+	case DT_PROP(DT_CHILD(DT_DRV_INST(0), ldo_phy), en_offset):
+		return LDO_PHY;
+	case DT_PROP(DT_CHILD(DT_DRV_INST(0), usb_phy), en_offset):
+		return USB_PHY;
+	default:
+		LOG_ERR("Invalid PHY enable offset: %u", en_offset);
+		return -EINVAL;
+	}
+}
+
+static uint32_t regulator_alif_phy_read(const struct device *dev)
+{
+	const struct regulator_alif_phy_config *config = dev->config;
+	int ret;
+	alif_run_profile_t runp;
+	uint32_t id = regulator_alif_phy_offset_to_id(config->en_offset);
+
+	ret = alif_se_service_get_last_set_run_cfg(&runp);
+	if (ret != 0) {
+		LOG_ERR("%s: failed to read run profile (%d)", dev->name, ret);
+		return ret;
+	}
+
+	return runp.phy_pwr_gating & BIT(id) ? LDO_BYP_VAL : LDO_BYP_EN;
+}
+
+static void regulator_alif_phy_update(const struct device *dev, uint32_t clear, uint32_t set)
+{
+	const struct regulator_alif_phy_config *config = dev->config;
+	int ret;
+	bool enable = (set & PHY_ISO) ? false : true;
+	uint32_t id = regulator_alif_phy_offset_to_id(config->en_offset);
+
+	ret = alif_se_service_update_phy_pwr_gating(BIT(id), enable);
+	if (ret != 0) {
+		LOG_ERR("%s: failed to %s PHY mask 0x%lx (%d)", dev->name,
+			enable ? "enable" : "disable", BIT(id), ret);
+	}
+
+	return;
+}
+#else /* !CONFIG_ALIF_SE_SERVICE */
 /* PWR_CTRL is shared by all switches, so serialize read-modify-write cycles */
 static struct k_spinlock pwr_ctrl_lock;
 
@@ -61,6 +120,7 @@ static void regulator_alif_phy_update(const struct device *dev, uint32_t clear, 
 
 	k_spin_unlock(&pwr_ctrl_lock, key);
 }
+#endif
 
 static int regulator_alif_phy_enable(const struct device *dev)
 {
