@@ -161,6 +161,11 @@
 	tx-dphy = <&mipi_tx_dphy_reg>;
 	pll-dphy = <&mipi_pll_dphy_reg>;
 	status = "okay";
+	clocks = <&clockctrl ALIF_MIPI_DSI_PCLK_SYST_PCLK>,
+		 <&clockctrl ALIF_CDC200_PIX_SYST_ACLK>,
+		 <&clockctrl ALIF_CLK_CFG(CLKCTL_PER_MST, MIPI_CKEN, 0U, 1U, 0U, 0U, 0U, ALIF_PARENT_CLK_266M)>,
+		 <&clockctrl ALIF_MIPI_DSI_PLLREF_CLK_HFOSC>,
+		 <&clockctrl ALIF_MIPI_BYPASS_CLK_PLL1>;
 
 	mw405: mw405@0 {
 		compatible = "ilitek,ili9806e";
@@ -204,6 +209,8 @@
 	pinctrl-0 = <&i2c1_default>;
 	pinctrl-names = "default";
 	status = "okay";
+	clocks = <&clockctrl ALIF_CLK_CFG(CLKCTL_PER_SLV, I2C1_CTRL, 0U, 0U,
+		  0U, 0U, 0U, ALIF_PARENT_CLK_SYST_PCLK)>;
 
 	gt911: gt911@5d {
 		compatible = "goodix,gt911";
