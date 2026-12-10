@@ -5,15 +5,19 @@
 
 #define DT_DRV_COMPAT ti_am654_sdhci
 
+#include <string.h>
+
 #include <zephyr/drivers/sdhc.h>
 #include <zephyr/drivers/regulator.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/sd/sd_spec.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/util_macro.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/kernel.h>
-#include <zephyr/cache.h>
+
+#include "sdhc_standard_core.h"
 
 LOG_MODULE_REGISTER(ti_am654_sdhc, CONFIG_SDHC_LOG_LEVEL);
 
@@ -28,18 +32,6 @@ struct ti_am654_ss_regs {
 	uint8_t RESERVED_3[0x1C];     /**< Reserved, offset: 0x114-0x130 */
 	volatile uint32_t PHY_STAT_1; /**< PHY Status 1, offset: 0x130 */
 };
-
-#ifdef CONFIG_SD_CMD_TIMEOUT
-#define AM654_CMD_TIMEOUT  CONFIG_SD_CMD_TIMEOUT
-#else
-#define AM654_CMD_TIMEOUT (200)
-#endif /* CONFIG_SD_CMD_TIMEOUT */
-
-#ifdef CONFIG_SD_DATA_TIMEOUT
-#define AM654_DATA_TIMEOUT  CONFIG_SD_DATA_TIMEOUT
-#else
-#define AM654_DATA_TIMEOUT (10000)
-#endif /* CONFIG_SD_DATA_TIMEOUT */
 
 /* Controller Config 2 Register */
 #define TI_AM654_CTL_CFG_2_SLOTTYPE GENMASK(31, 30)
@@ -84,155 +76,29 @@ struct ti_am654_ss_regs {
 #define TI_AM654_PHY_STAT_1_CALDONE BIT(1)
 #define TI_AM654_PHY_STAT_1_DLLRDY  BIT(0)
 
-struct ti_am654_hc_regs {
-	volatile uint32_t SYS_ADDR;            /**< SDMA System Address, offset: 0x00 */
-	volatile uint16_t BLOCK_SIZE;          /**< Block Size, offset: 0x04 */
-	volatile uint16_t BLOCK_COUNT;         /**< Block Count, offset: 0x06 */
-	volatile uint32_t ARGUMENT1;           /**< Argument1, offset: 0x08 */
-	volatile uint16_t TRANSFER_MODE;       /**< Transfer Mode, offset: 0x0C */
-	volatile uint16_t COMMAND;             /**< Command, offset: 0x0E */
-	volatile uint32_t RESPONSE[4];         /**< Response Register 0-3, offset: 0x10-0x1C */
-	volatile uint32_t DATA_PORT;           /**< Buffer Data Port, offset: 0x20 */
-	volatile uint32_t PRESENTSTATE;        /**< Present State, offset: 0x24 */
-	volatile uint8_t HOST_CONTROL1;        /**< Host Control 1, offset: 0x28 */
-	volatile uint8_t POWER_CONTROL;        /**< Power Control, offset: 0x29 */
-	volatile uint8_t BLOCK_GAP_CONTROL;    /**< Block Gap Control, offset: 0x2A */
-	volatile uint8_t WAKEUP_CONTROL;       /**< Wakeup Control, offset: 0x2B */
-	volatile uint16_t CLOCK_CONTROL;       /**< Clock Control, offset: 0x2C */
-	volatile uint8_t TIMEOUT_CONTROL;      /**< Timeout Control, offset: 0x2E */
-	volatile uint8_t SOFTWARE_RESET;       /**< Software Reset, offset: 0x2F */
-	volatile uint16_t NORMAL_INTR_STS;     /**< Normal IRQ Status, offset: 0x30 */
-	volatile uint16_t ERROR_INTR_STS;      /**< Error IRQ Status, offset: 0x32 */
-	volatile uint16_t NORMAL_INTR_STS_ENA; /**< Normal IRQ Status Enable, offset: 0x34 */
-	volatile uint16_t ERROR_INTR_STS_ENA;  /**< Error IRQ Status Enable, offset: 0x36 */
-	volatile uint16_t NORMAL_INTR_SIG_ENA; /**< Normal IRQ Signal Enable, offset: 0x38 */
-	volatile uint16_t ERROR_INTR_SIG_ENA;  /**< Error IRQ Signal Enable, offset: 0x3A */
-	volatile uint16_t AUTOCMD_ERR_STS;     /**< Auto CMD Error Status, offset: 0x3C */
-	volatile uint16_t HOST_CONTROL2;       /**< Host Control 2, offset: 0x3E */
-	volatile uint64_t CAPABILITIES;        /**< Capabilities, offset: 0x40 */
-	volatile uint64_t MAX_CURRENT_CAP;     /**< Maximum Current Capabilities, offset: 0x48 */
-	uint8_t RESERVED_1[0x8];               /**< Reserved, offset: 0x50-0x58 */
-	volatile uint64_t ADMA_SYS_ADDRESS;    /**< ADMA System Address, offset: 0x58 */
-	uint8_t RESERVED_2[0x20];              /**< Reserved, offset: 0x60-0x80 */
-};
+/*
+ * Fields of the standard register set that the standard core does not define. The registers
+ * are accessed through the core.
+ */
 
-/* Block Size */
-#define TI_AM654_BLOCK_SIZE_XFER_BLK_SIZE GENMASK(11, 0)
+/* Host Control 1 Register */
+#define TI_AM654_HOST_CTRL1_CD_SIG_SEL    BIT(7)
+#define TI_AM654_HOST_CTRL1_CD_TEST_LEVEL BIT(6)
 
-/* Transfer Mode */
-#define TI_AM654_TRANSFER_MODE_MULTI_BLK_SEL          BIT(5)
-#define TI_AM654_TRANSFER_MODE_DATA_XFER_DIR          BIT(4)
-#define TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA           GENMASK(3, 2)
-#define TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA_VAL_CMD12 (0x1)
-#define TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA_VAL_CMD23 (0x2)
-#define TI_AM654_TRANSFER_MODE_BLK_CNT_ENA            BIT(1)
-#define TI_AM654_TRANSFER_MODE_DMA_ENA                BIT(0)
+/* Host Control 2 Register: UHS Mode Select value of HS400, a vendor extension */
+#define TI_AM654_HOST_CTRL2_UHS_HS400 0x5U
 
-/* Command */
-#define TI_AM654_COMMAND_CMD_INDEX                     GENMASK(13, 8)
-#define TI_AM654_COMMAND_CMD_TYPE                      GENMASK(7, 6)
-#define TI_AM654_COMMAND_CMD_TYPE_VAL_NORMAL           (0x0)
-#define TI_AM654_COMMAND_DATA_PRESENT                  BIT(5)
-#define TI_AM654_COMMAND_CMD_INDEX_CHK_ENA             BIT(4)
-#define TI_AM654_COMMAND_CMD_CRC_CHK_ENA               BIT(3)
-#define TI_AM654_COMMAND_RESP_TYPE_SEL                 GENMASK(1, 0)
-#define TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_NONE        (0x0)
-#define TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_136     (0x1)
-#define TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_48      (0x2)
-#define TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_48_BUSY (0x3)
-
-/* Present State */
-#define TI_AM654_PRESENTSTATE_SDIF_DAT3IN   BIT(23)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT2IN   BIT(22)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT1IN   BIT(21)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT0IN   BIT(20)
-#define TI_AM654_PRESENTSTATE_CARD_INSERTED BIT(16)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT7IN   BIT(7)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT6IN   BIT(6)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT5IN   BIT(5)
-#define TI_AM654_PRESENTSTATE_SDIF_DAT4IN   BIT(4)
-#define TI_AM654_PRESENTSTATE_INHIBIT_DAT   BIT(1)
-#define TI_AM654_PRESENTSTATE_INHIBIT_CMD   BIT(0)
-
-/* Host Control 1 */
-#define TI_AM654_HOST_CONTROL1_CD_SIG_SEL           BIT(7)
-#define TI_AM654_HOST_CONTROL1_CD_TEST_LEVEL        BIT(6)
-#define TI_AM654_HOST_CONTROL1_EXT_DATA_WIDTH       BIT(5)
-#define TI_AM654_HOST_CONTROL1_HIGH_SPEED_ENA       BIT(2)
-#define TI_AM654_HOST_CONTROL1_DATA_WIDTH           BIT(1)
-#define TI_AM654_HOST_CONTROL1_DMA_SELECT           GENMASK(4, 3)
-#define TI_AM654_HOST_CONTROL1_DMA_SELECT_VAL_ADMA2 (0x2)
-
-/* Power Control */
-#define TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE          GENMASK(3, 1)
-#define TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE_VAL_V3P3 (0x7)
-#define TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE_VAL_V3P0 (0x6)
-#define TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE_VAL_V1P8 (0x5)
-#define TI_AM654_POWER_CONTROL_SD_BUS_POWER            BIT(0)
-
-/* Clock Control */
-#define TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL             GENMASK(15, 8)
-#define TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_UPBITS      GENMASK(7, 6)
-#define TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MAX     (0x3FF)
-#define TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MASK_HI (0x300)
-#define TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MASK_LO (0x0FF)
-#define TI_AM654_CLOCK_CONTROL_CLKGEN_SEL               BIT(5)
-#define TI_AM654_CLOCK_CONTROL_PLL_ENA                  BIT(3)
-#define TI_AM654_CLOCK_CONTROL_SD_CLK_ENA               BIT(2)
-#define TI_AM654_CLOCK_CONTROL_INT_CLK_STABLE           BIT(1)
-#define TI_AM654_CLOCK_CONTROL_INT_CLK_ENA              BIT(0)
-
-/* Software Reset */
-#define TI_AM654_SOFTWARE_RESET_SWRST_FOR_DAT BIT(2)
-#define TI_AM654_SOFTWARE_RESET_SWRST_FOR_CMD BIT(1)
-#define TI_AM654_SOFTWARE_RESET_SWRST_FOR_ALL BIT(0)
-
-/* Normal Interrupt Bits (common to several registers) */
-#define TI_AM654_NORMAL_INTR_CARD_REMOVAL   BIT(7)
-#define TI_AM654_NORMAL_INTR_CARD_INSERTION BIT(6)
-#define TI_AM654_NORMAL_INTR_BUF_RD_READY   BIT(5)
-#define TI_AM654_NORMAL_INTR_BUF_WR_READY   BIT(4)
-#define TI_AM654_NORMAL_INTR_DMA_INTERRUPT  BIT(3)
-#define TI_AM654_NORMAL_INTR_XFER_COMPLETE  BIT(1)
-#define TI_AM654_NORMAL_INTR_CMD_COMPLETE   BIT(0)
-
-/* Error interrupt bits */
-#define TI_AM654_ERROR_INTR_ALL GENMASK(15, 0)
-
-/* Host Control 2 */
-#define TI_AM654_HOST_CONTROL2_BIT64_ADDRESSING           BIT(13)
-#define TI_AM654_HOST_CONTROL2_HOST_VER40_ENA             BIT(12)
-#define TI_AM654_HOST_CONTROL2_ADMA2_LEN_MODE             BIT(10)
-#define TI_AM654_HOST_CONTROL2_SAMPLING_CLK_SELECT        BIT(7)
-#define TI_AM654_HOST_CONTROL2_EXECUTE_TUNING             BIT(6)
-#define TI_AM654_HOST_CONTROL2_V1P8_SIGNAL_ENA            BIT(3)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT            GENMASK(2, 0)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR12  (0x0)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR25  (0x1)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR50  (0x2)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR104 (0x3)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_DDR50  (0x4)
-#define TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_HS400  (0x5)
-
-/* Capabilities */
+/* Capabilities Register: HS400 support, a vendor extension */
 #define TI_AM654_CAPABILITIES_BUS_HS400_SUPPORT BIT64(63)
 
-/* Max Current Capabilities */
-#define TI_AM654_MAX_CURRENT_CAP_VDD2_1P8V GENMASK64(39, 32)
-#define TI_AM654_MAX_CURRENT_CAP_VDD1_1P8V GENMASK64(23, 16)
-#define TI_AM654_MAX_CURRENT_CAP_VDD1_3P0V GENMASK64(15, 8)
-#define TI_AM654_MAX_CURRENT_CAP_VDD1_3P3V GENMASK64(7, 0)
+/* Maximum Current Capabilities Register, in units of 4 mA */
+#define TI_AM654_MAX_CURRENT_CAP_VDD1_1P8V GENMASK(23, 16)
+#define TI_AM654_MAX_CURRENT_CAP_VDD1_3P0V GENMASK(15, 8)
+#define TI_AM654_MAX_CURRENT_CAP_VDD1_3P3V GENMASK(7, 0)
+#define TI_AM654_MAX_CURRENT_CAP_UNIT_MA   4U
 
 /* Miscellaneous */
-#define TI_AM654_ADMA2_DESC_ACTION_TRAN (0b100)
-#define TI_AM654_ADMA2_DESC_LENGTH_MAX  (GENMASK(25, 0))
-#define TI_AM654_TIMING_MODE_NUM        (SDHC_TIMING_HS400 + 1)
-
-#if defined(CONFIG_DCACHE) && defined(CONFIG_DCACHE_LINE_SIZE)
-#define SDHC_CACHE_ALIGNMENT CONFIG_DCACHE_LINE_SIZE
-#else
-#define SDHC_CACHE_ALIGNMENT (128) /* safe default */
-#endif
+#define TI_AM654_TIMING_MODE_NUM (SDHC_TIMING_HS400 + 1)
 
 static const uint8_t ti_am654_tuning_blk_8_bit[] = {
 	0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0xcc, 0xcc, 0xcc, 0x33, 0xcc,
@@ -254,37 +120,11 @@ static const uint8_t ti_am654_tuning_blk_4_bit[] = {
 	0xdf, 0xff, 0xbf, 0xff, 0xbb, 0xff, 0xf7, 0xff, 0xf7, 0x7f, 0x7b, 0xde,
 };
 
-struct ti_am654_adma2_descriptor {
-	bool valid: 1;
-	bool end: 1;
-	bool interrupt: 1;
-	uint8_t action: 3;
-	uint32_t length_hi: 10;
-	uint32_t length_lo: 16;
-	uint32_t addr_lo: 32;
-	uint32_t addr_hi: 32;
-	uint32_t: 32;
-
-} __packed __aligned(4);
-
 struct ti_am654_tap_delay_config {
 	bool itap_delay_enable: 1;
 	uint8_t itap_delay_value: 5;
 	bool otap_delay_enable: 1;
 	uint8_t otap_delay_value: 5;
-};
-
-enum ti_am654_reset_type {
-	TI_AM654_RESET_TYPE_DAT = TI_AM654_SOFTWARE_RESET_SWRST_FOR_DAT,
-	TI_AM654_RESET_TYPE_CMD = TI_AM654_SOFTWARE_RESET_SWRST_FOR_CMD,
-	TI_AM654_RESET_TYPE_ALL = TI_AM654_SOFTWARE_RESET_SWRST_FOR_ALL,
-};
-
-struct ti_am654_cmd_cfg {
-	uint8_t resp_type: 2;
-	bool crc_chk: 1;
-	bool idx_chk: 1;
-	bool data_present: 1;
 };
 
 struct ti_am654_tuning_window {
@@ -295,8 +135,11 @@ struct ti_am654_tuning_window {
 
 /* SDHC configuration. */
 struct ti_am654_config {
-	DEVICE_MMIO_NAMED_ROM(host);
-	DEVICE_MMIO_NAMED_ROM(subsys);
+	/* Standard register set, the "host" region. Shall be the first member. */
+	struct sdhc_standard_host_common_config host;
+	/* Physical address and size of the "subsys" region: PHY, DLL and tap delays */
+	uintptr_t ss_addr;
+	size_t ss_size;
 	const struct pinctrl_dev_config *pinctrl;
 	void (*irq_func)(const struct device *dev);
 	const struct device *vmmc;
@@ -313,706 +156,39 @@ struct ti_am654_config {
 };
 
 struct ti_am654_data {
-	DEVICE_MMIO_NAMED_RAM(host);
-	DEVICE_MMIO_NAMED_RAM(subsys);
+	/* Shall be the first member. */
+	struct sdhc_standard_host_common_data host;
+	/* Address of the "subsys" region */
+	mm_reg_t ss_base;
 	struct ti_am654_tap_delay_config delay_config[TI_AM654_TIMING_MODE_NUM];
-	struct sdhc_host_props props;
+	/* I/O settings that the regulators and the PHY are set up for */
 	struct sdhc_io ios;
-	struct k_event irq_event;
-	sdhc_interrupt_cb_t callback;
-	void *user_data;
 
-/* ADMA specific fields */
 #ifdef CONFIG_SDHC_TI_AM654_ENABLE_ADMA
-	/* ADMA descriptors */
-	struct ti_am654_adma2_descriptor descs[CONFIG_SDHC_TI_AM654_ADMA_DESC_LEN];
-	/* Cache-aligned residual buffers for DMA */
-	uint8_t residual_start[SDHC_CACHE_ALIGNMENT] __aligned(SDHC_CACHE_ALIGNMENT);
-	uint8_t residual_end[SDHC_CACHE_ALIGNMENT] __aligned(SDHC_CACHE_ALIGNMENT);
+	/* ADMA2 descriptor table of the standard core, sized for 64-bit descriptor lines */
+	uint8_t adma2_table[CONFIG_SDHC_TI_AM654_ADMA_DESC_LEN *
+			    sizeof(struct sdhc_adma2_desc64)] __aligned(4);
 #endif /* CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
 };
 
-#define TI_AM654_K_EVENT_ERRORS(n)  (n << 16)
-#define TI_AM654_K_EVENT_ALL_ERRORS TI_AM654_K_EVENT_ERRORS(TI_AM654_ERROR_INTR_ALL)
-
-#define DEV_CFG(dev)     ((const struct ti_am654_config *)dev->config)
-#define DEV_DATA(dev)    ((struct ti_am654_data *)dev->data)
-#define DEV_HC_REGS(dev) ((struct ti_am654_hc_regs *)DEVICE_MMIO_NAMED_GET(dev, host))
-#define DEV_SS_REGS(dev) ((struct ti_am654_ss_regs *)DEVICE_MMIO_NAMED_GET(dev, subsys))
+#define DEV_SS_REGS(dev)                                                                           \
+	((struct ti_am654_ss_regs *)((struct ti_am654_data *)(dev)->data)->ss_base)
 
 #define TI_AM654_REG_POLL_RETRIES                 (100)
 #define TI_AM654_REG_POLL_TIME_BETWEEN_RETRIES_US (10)
 #define TI_AM654_TUNING_RETRIES                   (5)
-
-static int ti_am654_request(const struct device *dev, struct sdhc_command *cmd,
-			    struct sdhc_data *dat);
-
-static int ti_am654_reset(const struct device *dev, enum ti_am654_reset_type type)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	int retries = TI_AM654_REG_POLL_RETRIES;
-
-	/* do software reset */
-	hc_regs->SOFTWARE_RESET |= type;
-
-	/* wait for completion */
-	while (hc_regs->SOFTWARE_RESET & type) {
-
-		if (retries-- == 0) {
-			LOG_ERR("SDHC software reset timed out");
-			return -ETIMEDOUT;
-		}
-		k_usleep(TI_AM654_REG_POLL_TIME_BETWEEN_RETRIES_US);
-	}
-
-	return 0;
-}
-
-static int ti_am654_reset_all(const struct device *dev)
-{
-	return ti_am654_reset(dev, TI_AM654_RESET_TYPE_ALL);
-}
-
-static ALWAYS_INLINE k_timeout_t ti_am654_timeout_from_msec(int timeout)
-{
-	return (timeout == SDHC_TIMEOUT_FOREVER ? K_FOREVER : K_MSEC(timeout));
-}
-
-static void ti_am654_read_cmd_resp(const struct device *dev, struct sdhc_command *cmd)
-{
-	enum sd_rsp_type type = cmd->response_type;
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-
-	uint32_t r0 = hc_regs->RESPONSE[0];
-	uint32_t r1 = hc_regs->RESPONSE[1];
-	uint32_t r2 = hc_regs->RESPONSE[2];
-	uint32_t r3 = hc_regs->RESPONSE[3];
-
-	switch (type & SDHC_NATIVE_RESPONSE_MASK) {
-	case SD_RSP_TYPE_NONE:
-		cmd->response[3] = 0;
-		cmd->response[2] = 0;
-		cmd->response[1] = 0;
-		cmd->response[0] = 0;
-		break;
-	case SD_RSP_TYPE_R2:
-		/* REP[119:0] */
-		/* shift by 1 byte to make it [127:8] for parsing */
-		cmd->response[3] = ((r3 & GENMASK(23, 0)) << 8) | (r2 >> 24);
-		cmd->response[2] = (r2 << 8) | (r1 >> 24);
-		cmd->response[1] = (r1 << 8) | (r0 >> 24);
-		cmd->response[0] = (r0 << 8);
-		break;
-	default:
-		/* REP[31:0] */
-		cmd->response[3] = 0;
-		cmd->response[2] = 0;
-		cmd->response[1] = 0;
-		cmd->response[0] = r0;
-	}
-}
-
-static int ti_am654_request_cmd_send(const struct device *dev, struct sdhc_command *cmd,
-				     struct ti_am654_cmd_cfg *cfg)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-	uint32_t tries = cmd->retries + 1;
-	uint32_t events;
-
-	while (tries--) {
-		k_event_clear(&data->irq_event, TI_AM654_NORMAL_INTR_CMD_COMPLETE);
-
-		hc_regs->ARGUMENT1 = cmd->arg;
-
-		hc_regs->COMMAND = FIELD_PREP(TI_AM654_COMMAND_CMD_INDEX, cmd->opcode) |
-				   FIELD_PREP(TI_AM654_COMMAND_CMD_TYPE,
-					      TI_AM654_COMMAND_CMD_TYPE_VAL_NORMAL) |
-				   FIELD_PREP(TI_AM654_COMMAND_RESP_TYPE_SEL, cfg->resp_type) |
-				   FIELD_PREP(TI_AM654_COMMAND_CMD_INDEX_CHK_ENA, cfg->idx_chk) |
-				   FIELD_PREP(TI_AM654_COMMAND_CMD_CRC_CHK_ENA, cfg->crc_chk) |
-				   FIELD_PREP(TI_AM654_COMMAND_DATA_PRESENT, cfg->data_present);
-
-		events = k_event_wait(&data->irq_event,
-				      TI_AM654_NORMAL_INTR_CMD_COMPLETE |
-					      TI_AM654_K_EVENT_ALL_ERRORS,
-				      false, ti_am654_timeout_from_msec(cmd->timeout_ms));
-
-		if (events & TI_AM654_K_EVENT_ALL_ERRORS) {
-			/* any error */
-			LOG_DBG("Command Error Status: 0x%x", events >> 16);
-
-			ti_am654_reset(dev, TI_AM654_RESET_TYPE_CMD);
-
-			if (cfg->data_present) {
-				ti_am654_reset(dev, TI_AM654_RESET_TYPE_DAT);
-			}
-
-			return -EIO;
-
-		} else if (events & TI_AM654_NORMAL_INTR_CMD_COMPLETE) {
-			/* command transmission successful */
-			ti_am654_read_cmd_resp(dev, cmd);
-			return 0;
-		}
-	}
-
-	return -ETIMEDOUT;
-}
-
-#ifdef CONFIG_SDHC_TI_AM654_ENABLE_ADMA
-static size_t ti_am654_get_dcache_line_size(void)
-{
-	size_t cache_line_size = sys_cache_data_line_size_get();
-
-	if (cache_line_size != 0) {
-		return cache_line_size;
-	}
-
-	return SDHC_CACHE_ALIGNMENT;
-}
-
-static void ti_am654_writeback_residuals(const struct device *dev, struct sdhc_data *dat)
-{
-	struct ti_am654_data *data = DEV_DATA(dev);
-	size_t length = dat->block_size * dat->blocks;
-	uintptr_t address = (uintptr_t)dat->data;
-	uintptr_t end_addr = address + length;
-	size_t cache_line_size = ti_am654_get_dcache_line_size();
-	size_t start_residual_bytes = (-address) & (cache_line_size - 1);
-	size_t end_residual_bytes = end_addr & (cache_line_size - 1);
-
-	if (IS_ENABLED(CONFIG_CACHE_MANAGEMENT) && IS_ENABLED(CONFIG_DCACHE)) {
-		sys_cache_data_invd_range(data->residual_start, sizeof(data->residual_start));
-		sys_cache_data_invd_range(data->residual_end, sizeof(data->residual_end));
-		if (start_residual_bytes + end_residual_bytes < length) {
-			sys_cache_data_invd_range(
-				(void *)(address + start_residual_bytes),
-				length - start_residual_bytes - end_residual_bytes);
-		}
-	}
-
-	if (start_residual_bytes != 0) {
-		if (start_residual_bytes < length) {
-			memcpy(dat->data, data->residual_start, start_residual_bytes);
-		} else {
-			memcpy(dat->data, data->residual_start, length);
-			return;
-		}
-	}
-
-	if (end_residual_bytes != 0) {
-		memcpy((void *)(end_addr - end_residual_bytes), data->residual_end,
-		       end_residual_bytes);
-	}
-}
-
-static ALWAYS_INLINE struct ti_am654_adma2_descriptor
-ti_am654_create_descriptor(uint64_t address, size_t length, bool end)
-{
-	return (struct ti_am654_adma2_descriptor){
-		.valid = true,
-		.end = end,
-		.interrupt = false,
-		.action = TI_AM654_ADMA2_DESC_ACTION_TRAN,
-		.length_hi = FIELD_GET(GENMASK(25, 16), length),
-		.length_lo = FIELD_GET(GENMASK(15, 0), length),
-		.addr_lo = FIELD_GET(GENMASK64(31, 0), address),
-		.addr_hi = FIELD_GET(GENMASK64(63, 32), address),
-	};
-}
-
-static int ti_am654_request_data_setup_adma(const struct device *dev, struct sdhc_data *dat,
-					    bool is_write)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-	size_t length_left = dat->block_size * dat->blocks;
-	uint64_t address = (uintptr_t)dat->data;
-	uintptr_t end_addr = address + length_left;
-	int i = 0;
-	size_t cache_line_size = ti_am654_get_dcache_line_size();
-	size_t start_residual_bytes = (-address) & (cache_line_size - 1);
-	size_t end_residual_bytes = end_addr & (cache_line_size - 1);
-
-	if (ARRAY_SIZE(data->descs) * TI_AM654_ADMA2_DESC_LENGTH_MAX < length_left) {
-		LOG_ERR("number of descriptors %zu is less than required", ARRAY_SIZE(data->descs));
-		return -EINVAL;
-	}
-
-	/* if not cache aligned at the start, separate buffer, for rx */
-	if ((!is_write) && start_residual_bytes != 0) {
-		uintptr_t residual = (uintptr_t)data->residual_start;
-
-		if (start_residual_bytes < length_left) {
-			data->descs[i++] =
-				ti_am654_create_descriptor(residual, start_residual_bytes, false);
-		} else {
-			/* exit early if this is the only descriptor */
-			data->descs[i++] = ti_am654_create_descriptor(residual, length_left, true);
-			goto start_adma;
-		}
-
-		/* invalidate if read */
-		sys_cache_data_invd_range(data->residual_start, sizeof(data->residual_start));
-		length_left -= start_residual_bytes;
-		address += start_residual_bytes;
-	}
-
-	/* descriptors that require max descriptor length */
-	while (length_left > TI_AM654_ADMA2_DESC_LENGTH_MAX) {
-		data->descs[i++] =
-			ti_am654_create_descriptor(address, TI_AM654_ADMA2_DESC_LENGTH_MAX, false);
-
-		length_left -= TI_AM654_ADMA2_DESC_LENGTH_MAX;
-		address += TI_AM654_ADMA2_DESC_LENGTH_MAX;
-	}
-
-	/* if not cache aligned at the end, separate buffer after last aligned descriptor for rx */
-	if ((!is_write) && end_residual_bytes != 0) {
-		if (end_residual_bytes < length_left) {
-			/* last descriptor with cache aligned data */
-			data->descs[i++] = ti_am654_create_descriptor(
-				address, length_left - end_residual_bytes, false);
-		}
-
-		/* invalidate if read */
-		sys_cache_data_invd_range(data->residual_end, sizeof(data->residual_end));
-		address = (uintptr_t)data->residual_end;
-		length_left = end_residual_bytes;
-	}
-
-	/* last descriptor */
-	data->descs[i++] = ti_am654_create_descriptor(address, length_left, true);
-
-start_adma:
-	if (IS_ENABLED(CONFIG_CACHE_MANAGEMENT) && IS_ENABLED(CONFIG_DCACHE)) {
-		/* flush the descriptors */
-		sys_cache_data_flush_range(data->descs, sizeof(data->descs[0]) * i);
-
-		if (is_write) {
-			sys_cache_data_flush_range(dat->data, dat->blocks * dat->block_size);
-		} else {
-			uintptr_t aligned_region = (uintptr_t)dat->data + start_residual_bytes;
-			size_t aligned_len = (dat->blocks * dat->block_size) -
-					     start_residual_bytes - end_residual_bytes;
-
-			/* invd the aligned region, the residual buffers are already invalidated */
-			sys_cache_data_invd_range((void *)aligned_region, aligned_len);
-		}
-	}
-
-	/* write descriptor address */
-	hc_regs->ADMA_SYS_ADDRESS = (uintptr_t)data->descs;
-
-	return 0;
-}
-
-#else  /* !CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
-
-static int ti_am654_request_data_write(const struct device *dev, struct sdhc_data *dat)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-	uint32_t *data_32;
-	uint8_t *data_8 = dat->data;
-	uint32_t block_cnt = dat->blocks;
-	uint32_t events;
-
-	dat->bytes_xfered = 0;
-
-	while (block_cnt > 0) {
-		data_32 = (uint32_t *)(data_8 + dat->bytes_xfered);
-
-		events = k_event_wait(&data->irq_event, TI_AM654_NORMAL_INTR_BUF_WR_READY, false,
-				      ti_am654_timeout_from_msec(dat->timeout_ms));
-		k_event_clear(&data->irq_event, TI_AM654_NORMAL_INTR_BUF_WR_READY);
-
-		if ((events & TI_AM654_NORMAL_INTR_BUF_WR_READY) == 0) {
-			LOG_ERR("data port is not ready for writing");
-			return -ETIMEDOUT;
-		}
-
-		for (int i = 0; i < DIV_ROUND_UP(dat->block_size, 4); i++) {
-			hc_regs->DATA_PORT = *(data_32++);
-		}
-
-		dat->bytes_xfered += dat->block_size;
-		block_cnt--;
-	};
-
-	return 0;
-}
-
-static int ti_am654_request_data_read(const struct device *dev, struct sdhc_data *dat)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-	uint32_t *data_32;
-	uint8_t *data_8 = dat->data;
-	uint32_t block_cnt = dat->blocks;
-	uint32_t events;
-
-	dat->bytes_xfered = 0;
-
-	while (block_cnt > 0) {
-		data_32 = (uint32_t *)(data_8 + dat->bytes_xfered);
-
-		events = k_event_wait(&data->irq_event, TI_AM654_NORMAL_INTR_BUF_RD_READY, false,
-				      ti_am654_timeout_from_msec(dat->timeout_ms));
-		k_event_clear(&data->irq_event, TI_AM654_NORMAL_INTR_BUF_RD_READY);
-		if ((events & TI_AM654_NORMAL_INTR_BUF_RD_READY) == 0) {
-			LOG_ERR("data port is not ready for reading");
-			return -ETIMEDOUT;
-		}
-
-		for (int i = 0; i < DIV_ROUND_UP(dat->block_size, 4); i++) {
-			*(data_32++) = hc_regs->DATA_PORT;
-		}
-
-		dat->bytes_xfered += dat->block_size;
-		block_cnt--;
-	};
-
-	return 0;
-}
-#endif /* CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
-
-static int ti_am654_request_data_setup(const struct device *dev, struct sdhc_data *dat,
-				       bool is_write)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	uint16_t transfer_mode = 0;
-
-	hc_regs->BLOCK_SIZE = FIELD_PREP(TI_AM654_BLOCK_SIZE_XFER_BLK_SIZE, dat->block_size);
-
-#ifdef CONFIG_SDHC_TI_AM654_ENABLE_ADMA
-	transfer_mode |= TI_AM654_TRANSFER_MODE_DMA_ENA;
-	int rv = ti_am654_request_data_setup_adma(dev, dat, is_write);
-
-	if (rv != 0) {
-		return rv;
-	}
-#endif /* CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
-
-	if (!is_write) {
-		transfer_mode |= TI_AM654_TRANSFER_MODE_DATA_XFER_DIR;
-	}
-
-	if (dat->blocks > 1) {
-		transfer_mode |= TI_AM654_TRANSFER_MODE_BLK_CNT_ENA;
-		transfer_mode |= TI_AM654_TRANSFER_MODE_MULTI_BLK_SEL;
-		hc_regs->SYS_ADDR = dat->blocks; /* 32 bit block count in ver4 */
-
-		/* mandatory for sdr104 */
-		if (IS_ENABLED(CONFIG_SDHC_TI_AM654_ENABLE_AUTO_STOP) &&
-		    IS_ENABLED(CONFIG_SDHC_TI_AM654_ENABLE_ADMA) &&
-		    DEV_DATA(dev)->ios.timing == SDHC_TIMING_SDR104) {
-			transfer_mode |= FIELD_PREP(TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA,
-						    TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA_VAL_CMD23);
-		} else {
-			transfer_mode |= FIELD_PREP(TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA,
-						    TI_AM654_TRANSFER_MODE_AUTO_CMD_ENA_VAL_CMD12);
-		}
-	}
-
-	hc_regs->TRANSFER_MODE = transfer_mode;
-
-	return 0;
-}
-
-static int ti_am654_wait_for_dat0_high(const struct device *dev)
-{
-	int retries = TI_AM654_REG_POLL_RETRIES;
-
-	while ((DEV_HC_REGS(dev)->PRESENTSTATE & TI_AM654_PRESENTSTATE_SDIF_DAT0IN) == 0) {
-		if (retries-- == 0) {
-			return -ETIMEDOUT;
-		}
-		k_usleep(TI_AM654_REG_POLL_TIME_BETWEEN_RETRIES_US);
-	}
-
-	return 0;
-}
-
-static void ti_am654_init_cmd_cfg(struct ti_am654_cmd_cfg *cfg, struct sdhc_command *cmd,
-				  struct sdhc_data *dat)
-{
-	cfg->data_present = dat != NULL;
-
-	switch (cmd->response_type & SDHC_NATIVE_RESPONSE_MASK) {
-	case SD_RSP_TYPE_NONE:
-		cfg->resp_type = TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_NONE;
-		cfg->crc_chk = false;
-		cfg->idx_chk = false;
-		break;
-	case SD_RSP_TYPE_R2:
-		cfg->resp_type = TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_136;
-		cfg->crc_chk = true;
-		cfg->idx_chk = false;
-		break;
-	case SD_RSP_TYPE_R3:
-	case SD_RSP_TYPE_R4:
-		cfg->resp_type = TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_48;
-		cfg->crc_chk = false;
-		cfg->idx_chk = false;
-		break;
-	case SD_RSP_TYPE_R1:
-	case SD_RSP_TYPE_R6:
-	case SD_RSP_TYPE_R5:
-	case SD_RSP_TYPE_R7:
-		cfg->resp_type = TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_48;
-		cfg->crc_chk = true;
-		cfg->idx_chk = true;
-		break;
-	case SD_RSP_TYPE_R1b:
-	case SD_RSP_TYPE_R5b:
-		cfg->resp_type = TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_48_BUSY;
-		cfg->crc_chk = true;
-		cfg->idx_chk = true;
-		break;
-	default:
-		LOG_ERR("invalid response type");
-	}
-}
-
-#ifndef CONFIG_SDHC_TI_AM654_ENABLE_AUTO_STOP
-static int ti_am654_request_stop_transmission(const struct device *dev)
-{
-	int rv;
-	struct sdhc_command stop_cmd = {
-		.opcode = SD_STOP_TRANSMISSION,
-		.arg = 0,
-		.response_type = SD_RSP_TYPE_NONE,
-		.retries = 0,
-		.timeout_ms = AM654_CMD_TIMEOUT,
-	};
-
-	rv = ti_am654_request(dev, &stop_cmd, NULL);
-	if (rv != 0) {
-		LOG_ERR("failed to stop transmission");
-	}
-
-	return rv;
-}
-#endif /* !CONFIG_SDHC_TI_AM654_ENABLE_AUTO_STOP */
-
-static ALWAYS_INLINE bool ti_am654_is_cmd_write(uint32_t opcode)
-{
-	return opcode == SD_WRITE_SINGLE_BLOCK || opcode == SD_WRITE_MULTIPLE_BLOCK;
-}
-
-static int ti_am654_request(const struct device *dev, struct sdhc_command *cmd,
-			    struct sdhc_data *dat)
-{
-	struct ti_am654_data *data = DEV_DATA(dev);
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	bool is_write = ti_am654_is_cmd_write(cmd->opcode);
-	struct ti_am654_cmd_cfg cfg;
-	int rv;
-
-	k_event_clear(&data->irq_event, GENMASK(31, 0));
-	ti_am654_init_cmd_cfg(&cfg, cmd, dat);
-
-	rv = WAIT_FOR(((hc_regs->PRESENTSTATE & TI_AM654_PRESENTSTATE_INHIBIT_CMD) == 0),
-		      cmd->timeout_ms * 1000, NULL);
-	if (rv == false) {
-		LOG_ERR("timed out waiting for command line to be idle");
-		return -ETIMEDOUT;
-	}
-
-	if (cfg.data_present) {
-		rv = ti_am654_request_data_setup(dev, dat, is_write);
-		if (rv != 0) {
-			return rv;
-		}
-
-		rv = WAIT_FOR(((hc_regs->PRESENTSTATE & TI_AM654_PRESENTSTATE_INHIBIT_DAT) == 0),
-			      dat->timeout_ms * 1000, NULL);
-		if (rv == false) {
-			LOG_ERR("timed out waiting for data line to be idle");
-			return -ETIMEDOUT;
-		}
-	}
-
-	rv = ti_am654_request_cmd_send(dev, cmd, &cfg);
-	if (rv != 0) {
-		return rv;
-	}
-
-	if (cfg.data_present) {
-		uint32_t events;
-
-#ifndef CONFIG_SDHC_TI_AM654_ENABLE_ADMA
-		if (is_write) {
-			rv = ti_am654_request_data_write(dev, dat);
-		} else {
-			rv = ti_am654_request_data_read(dev, dat);
-		}
-
-		if (rv != 0) {
-			ti_am654_reset(dev, TI_AM654_RESET_TYPE_CMD | TI_AM654_RESET_TYPE_DAT);
-			return rv;
-		}
-#endif /* !CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
-
-		events = k_event_wait(&data->irq_event,
-				      TI_AM654_NORMAL_INTR_XFER_COMPLETE |
-					      TI_AM654_K_EVENT_ALL_ERRORS,
-				      false, ti_am654_timeout_from_msec(dat->timeout_ms));
-
-		if (events & TI_AM654_K_EVENT_ALL_ERRORS) {
-			/* any error */
-			LOG_DBG("Xfer Error Status: 0x%x", events >> 16);
-			ti_am654_reset(dev, TI_AM654_RESET_TYPE_CMD | TI_AM654_RESET_TYPE_DAT);
-			return -EIO;
-
-		} else if (events & TI_AM654_NORMAL_INTR_XFER_COMPLETE) {
-			/* xfer completed successfully */
-#ifndef CONFIG_SDHC_TI_AM654_ENABLE_AUTO_STOP
-			if (dat->blocks > 1) {
-				rv = ti_am654_request_stop_transmission(dev);
-				if (rv != 0) {
-					ti_am654_reset(dev, TI_AM654_RESET_TYPE_CMD |
-								    TI_AM654_RESET_TYPE_DAT);
-					return rv;
-				}
-			}
-#endif /* !CONFIG_SDHC_TI_AM654_ENABLE_AUTO_STOP */
-
-#ifdef CONFIG_SDHC_TI_AM654_ENABLE_ADMA
-			if (!is_write) {
-				ti_am654_writeback_residuals(dev, dat);
-			}
-#endif /* CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
-
-			if (cfg.resp_type == TI_AM654_COMMAND_RESP_TYPE_SEL_VAL_LEN_48_BUSY) {
-				rv = ti_am654_wait_for_dat0_high(dev);
-
-				if (rv == -ETIMEDOUT) {
-					LOG_ERR("Timed out while waiting for DAT0 to go high");
-					ti_am654_reset(dev, TI_AM654_RESET_TYPE_CMD |
-								    TI_AM654_RESET_TYPE_DAT);
-					return -EIO;
-				}
-			}
-
-			return 0;
-
-			/* event timed out */
-		} else {
-			return -ETIMEDOUT;
-		}
-	}
-
-	return 0;
-}
-
-static int ti_am654_wait_for_internal_clock_stable(const struct device *dev)
-{
-	int retries = TI_AM654_REG_POLL_RETRIES;
-
-	while ((DEV_HC_REGS(dev)->CLOCK_CONTROL & TI_AM654_CLOCK_CONTROL_INT_CLK_STABLE) == 0) {
-		if (retries-- == 0) {
-			return -ETIMEDOUT;
-		}
-		k_usleep(TI_AM654_REG_POLL_TIME_BETWEEN_RETRIES_US);
-	}
-
-	return 0;
-}
-
-static int ti_am654_configure_clock(const struct device *dev, enum sdhc_clock_speed clock)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-	uint32_t multiplier = data->props.host_caps.clk_multiplier;
-	uint32_t base = MHZ(data->props.host_caps.sd_base_clk);
-	bool prog_clk_mode = false;
-	uint16_t frqsel = 0;
-	uint16_t divisor = 0;
-	int rv;
-
-	/* disable DLL for now */
-	DEV_SS_REGS(dev)->PHY_CTRL_1 &= ~TI_AM654_PHY_CTRL_1_ENDLL;
-
-	hc_regs->CLOCK_CONTROL = 0;
-
-	if (clock == 0) {
-		return 0;
-	}
-
-	/* Programmable Clock Mode */
-	if (multiplier != 0) {
-		for (frqsel = 0; frqsel <= TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MAX; frqsel++) {
-			divisor = frqsel + 1;
-			if ((base * multiplier) / divisor <= clock) {
-				prog_clk_mode = true;
-				break;
-			}
-		}
-		/* 10-bit Divided Clock Mode */
-	} else if (base <= clock) {
-		frqsel = 0;
-		divisor = 1;
-	} else {
-		for (frqsel = 1; frqsel <= TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MAX; frqsel++) {
-			divisor = frqsel << 1;
-			if (base / divisor <= clock) {
-				break;
-			}
-		}
-
-		if (frqsel > TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MAX) {
-			LOG_ERR("Configured clock speed %uHz is too low", clock);
-			return -EINVAL;
-		}
-	}
-
-	LOG_DBG("clock divisor: %u, frqsel: %u", divisor, frqsel);
-
-	hc_regs->CLOCK_CONTROL =
-		/* frqsel lo bits */
-		FIELD_PREP(TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL,
-			   FIELD_GET(TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MASK_LO, frqsel)) |
-		/* freqsel hi bits */
-		FIELD_PREP(TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_UPBITS,
-			   FIELD_GET(TI_AM654_CLOCK_CONTROL_SDCLK_FRQSEL_VAL_MASK_HI, frqsel)) |
-		/* programmable clock mode */
-		FIELD_PREP(TI_AM654_CLOCK_CONTROL_CLKGEN_SEL, prog_clk_mode) |
-		TI_AM654_CLOCK_CONTROL_INT_CLK_ENA;
-
-	/* wait for internal clock to become stable */
-	rv = ti_am654_wait_for_internal_clock_stable(dev);
-	if (rv == -ETIMEDOUT) {
-		LOG_ERR("timed out while waiting for internal clock to become stable");
-		return -EIO;
-	}
-
-	/* enable PLL for SD */
-	if (!DEV_CFG(dev)->is_embedded) {
-		hc_regs->CLOCK_CONTROL |= TI_AM654_CLOCK_CONTROL_PLL_ENA;
-
-		/* wait for internal clock to become stable */
-		rv = ti_am654_wait_for_internal_clock_stable(dev);
-		if (rv == -ETIMEDOUT) {
-			LOG_ERR("timed out while waiting for internal clock to become "
-				"stable");
-			return -EIO;
-		}
-	}
-
-	hc_regs->CLOCK_CONTROL |= TI_AM654_CLOCK_CONTROL_SD_CLK_ENA;
-
-	return 0;
-}
+/* Timeout of one tuning block, in milliseconds */
+#define TI_AM654_TUNING_TIMEOUT_MS                (150)
+/* Time the controller can take to accept VDD1 Power On, and its poll interval, in milliseconds */
+#define TI_AM654_POWER_ON_TIMEOUT_MS              (1500)
+#define TI_AM654_POWER_ON_POLL_MS                 (10)
 
 static int ti_am654_configure_delay_locked_loop(const struct device *dev,
 						enum sdhc_timing_mode mode,
 						enum sdhc_clock_speed clock)
 {
 	struct ti_am654_ss_regs *ss_regs = DEV_SS_REGS(dev);
-	const struct ti_am654_config *config = DEV_CFG(dev);
+	const struct ti_am654_config *config = dev->config;
 	uint32_t phy_ctrl_5;
 	uint32_t phy_ctrl_1;
 	uint8_t impedance_val;
@@ -1106,7 +282,7 @@ static int ti_am654_configure_delay_locked_loop(const struct device *dev,
 static void ti_am654_configure_delay_chain(const struct device *dev, enum sdhc_timing_mode mode)
 {
 	struct ti_am654_ss_regs *ss_regs = DEV_SS_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
+	struct ti_am654_data *data = dev->data;
 	struct ti_am654_tap_delay_config delay_config = data->delay_config[mode];
 	uint32_t phy_ctrl_5;
 
@@ -1157,8 +333,8 @@ static int ti_am654_configure_timing_has_dll(const struct device *dev, enum sdhc
 					     enum sdhc_clock_speed clock)
 {
 	struct ti_am654_ss_regs *ss_regs = DEV_SS_REGS(dev);
-	const struct ti_am654_config *config = DEV_CFG(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
+	const struct ti_am654_config *config = dev->config;
+	struct ti_am654_data *data = dev->data;
 	uint32_t phy_ctrl_4;
 	uint32_t phy_ctrl_5;
 	int rv;
@@ -1224,8 +400,8 @@ static int ti_am654_configure_timing_has_dll(const struct device *dev, enum sdhc
 static int ti_am654_configure_timing_non_dll(const struct device *dev, enum sdhc_timing_mode mode)
 {
 	struct ti_am654_ss_regs *ss_regs = DEV_SS_REGS(dev);
-	const struct ti_am654_config *config = DEV_CFG(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
+	const struct ti_am654_config *config = dev->config;
+	struct ti_am654_data *data = dev->data;
 	uint32_t phy_ctrl_5;
 
 	/* configure itap and otap delay */
@@ -1244,293 +420,279 @@ static int ti_am654_configure_timing_non_dll(const struct device *dev, enum sdhc
 	return 0;
 }
 
+/*
+ * Set up what the standard bus speed mode selection of the core leaves out, then the PHY. The
+ * SD clock is running at the new frequency.
+ */
 static int ti_am654_configure_timing(const struct device *dev, enum sdhc_timing_mode mode,
 				     enum sdhc_clock_speed clock)
 {
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	uint8_t uhs_mode = 0;
+	const struct ti_am654_config *config = dev->config;
+	uint8_t control1 = sdhc_standard_read8(dev, SDHC_REG_HOST_CTRL1);
+	uint16_t control2 = sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2);
+	uint8_t new_control1 = (uint8_t)(control1 & ~SDHC_HOST_CTRL1_HIGH_SPEED);
+	uint16_t new_control2 = control2;
+	int rv;
 
-	if (clock == 0) {
-		return 0;
-	}
-
-	switch (mode) {
-	case SDHC_TIMING_LEGACY:
-	case SDHC_TIMING_HS:
-		break;
-	case SDHC_TIMING_SDR12:
-		uhs_mode = TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR12;
-		break;
-	case SDHC_TIMING_SDR25:
-		uhs_mode = TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR25;
-		break;
-	case SDHC_TIMING_SDR50:
-		uhs_mode = TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR50;
-		break;
-	case SDHC_TIMING_HS200:
-	case SDHC_TIMING_SDR104:
-		uhs_mode = TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_SDR104;
-		break;
-	case SDHC_TIMING_DDR50:
-	case SDHC_TIMING_DDR52:
-		uhs_mode = TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_DDR50;
-		break;
-	case SDHC_TIMING_HS400:
-		uhs_mode = TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT_VAL_HS400;
-		break;
-	default:
-		LOG_ERR("invalid tuning mode");
-		return -EINVAL;
-	}
-
-	hc_regs->HOST_CONTROL2 &= ~TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT;
+	/*
+	 * This controller runs the High Speed mode with High Speed Enable clear and the UHS-I,
+	 * DDR52, HS200 and HS400 modes with it set, the opposite of what the core selects.
+	 */
 	if (mode >= SDHC_TIMING_SDR12) {
-		hc_regs->HOST_CONTROL2 |=
-			FIELD_PREP(TI_AM654_HOST_CONTROL2_UHS_MODE_SELECT, uhs_mode);
-		hc_regs->HOST_CONTROL1 |= TI_AM654_HOST_CONTROL1_HIGH_SPEED_ENA;
+		new_control1 |= SDHC_HOST_CTRL1_HIGH_SPEED;
+	}
+
+	/* The core was asked for HS200 in place of HS400, which has a vendor specific value */
+	if (mode == SDHC_TIMING_HS400) {
+		new_control2 = (uint16_t)((control2 & ~SDHC_HOST_CTRL2_UHS_MASK) |
+					  TI_AM654_HOST_CTRL2_UHS_HS400);
+	} else if (mode == SDHC_TIMING_HS200) {
+		new_control2 = (uint16_t)((control2 & ~SDHC_HOST_CTRL2_UHS_MASK) |
+					  SDHC_HOST_CTRL2_UHS_SDR104);
 	} else {
-		hc_regs->HOST_CONTROL1 &= ~TI_AM654_HOST_CONTROL1_HIGH_SPEED_ENA;
+		/* The core selected the mode */
+	}
+
+	if ((new_control1 != control1) || (new_control2 != control2)) {
+		/* The bus speed mode is changed with the SD clock stopped */
+		rv = sdhc_standard_sd_clock_stop(dev);
+		if (rv != 0) {
+			return rv;
+		}
+
+		sdhc_standard_write8(dev, SDHC_REG_HOST_CTRL1, new_control1);
+		sdhc_standard_write16(dev, SDHC_REG_HOST_CTRL2, new_control2);
+		sdhc_standard_sd_clock_supply(dev);
 	}
 
 	/* configure timing mode */
-	if (DEV_CFG(dev)->dll_present) {
+	if (config->dll_present) {
 		return ti_am654_configure_timing_has_dll(dev, mode, clock);
 	}
 	return ti_am654_configure_timing_non_dll(dev, mode);
 }
 
-static void ti_am654_configure_bus_width(const struct device *dev, enum sdhc_bus_width width)
+static int ti_am654_configure_vqmmc(const struct device *dev, enum sd_voltage voltage)
 {
-	uint8_t host_control1 = DEV_HC_REGS(dev)->HOST_CONTROL1;
-
-	switch (width) {
-	case SDHC_BUS_WIDTH1BIT:
-		host_control1 &= ~TI_AM654_HOST_CONTROL1_EXT_DATA_WIDTH;
-		host_control1 &= ~TI_AM654_HOST_CONTROL1_DATA_WIDTH;
-		break;
-	case SDHC_BUS_WIDTH4BIT:
-		host_control1 &= ~TI_AM654_HOST_CONTROL1_EXT_DATA_WIDTH;
-		host_control1 |= TI_AM654_HOST_CONTROL1_DATA_WIDTH;
-		break;
-	case SDHC_BUS_WIDTH8BIT:
-		host_control1 |= TI_AM654_HOST_CONTROL1_EXT_DATA_WIDTH;
-		break;
-	default:
-		LOG_ERR("invalid bus width");
-	}
-
-	DEV_HC_REGS(dev)->HOST_CONTROL1 = host_control1;
-}
-
-static int ti_am654_configure_voltage(const struct device *dev, enum sd_voltage voltage,
-				      enum sdhc_timing_mode mode)
-{
-	const struct ti_am654_config *config = DEV_CFG(dev);
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	uint8_t power_control = hc_regs->POWER_CONTROL;
-	uint16_t host_control2 = hc_regs->HOST_CONTROL2;
-	uint32_t uV = 0;
+	const struct ti_am654_config *config = dev->config;
+	int32_t uv;
 	int rv;
 
-	power_control &= ~TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE;
-
 	switch (voltage) {
-	case SD_VOL_1_8_V: {
-		uV = 1800000;
-
-		power_control |= FIELD_PREP(TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE,
-					    TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE_VAL_V1P8);
-		host_control2 |= TI_AM654_HOST_CONTROL2_V1P8_SIGNAL_ENA;
+	case SD_VOL_1_8_V:
+		uv = 1800000;
 		break;
-	}
-	case SD_VOL_3_0_V: {
-		uV = 3000000;
-
-		power_control |= FIELD_PREP(TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE,
-					    TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE_VAL_V3P0);
-		host_control2 &= ~TI_AM654_HOST_CONTROL2_V1P8_SIGNAL_ENA;
+	case SD_VOL_3_0_V:
+		uv = 3000000;
 		break;
-	}
-	case SD_VOL_3_3_V: {
-		uV = 3300000;
-
-		power_control |= FIELD_PREP(TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE,
-					    TI_AM654_POWER_CONTROL_SD_BUS_VOLTAGE_VAL_V3P3);
-		host_control2 &= ~TI_AM654_HOST_CONTROL2_V1P8_SIGNAL_ENA;
+	case SD_VOL_3_3_V:
+		uv = 3300000;
 		break;
-	}
-	case SD_VOL_1_2_V: {
-		LOG_ERR("1.2V not supported");
+	default:
+		LOG_ERR("unsupported signal voltage");
 		return -ENOTSUP;
 	}
-	default: {
-		LOG_ERR("invalid bus voltage");
-		return -EINVAL;
-	}
-	}
 
-	if (config->vqmmc != NULL && regulator_is_supported_voltage(config->vqmmc, uV, uV)) {
-		rv = regulator_set_voltage(config->vqmmc, uV, uV);
+	if ((config->vqmmc != NULL) && regulator_is_supported_voltage(config->vqmmc, uv, uv)) {
+		rv = regulator_set_voltage(config->vqmmc, uv, uv);
 		if (rv != 0) {
 			LOG_ERR("failed to change regulator voltage");
 			return rv;
 		}
 	}
 
-	if (!config->is_embedded) {
-		hc_regs->HOST_CONTROL2 = host_control2;
-		/* wait for signal */
-		k_msleep(5);
-	}
-
-	hc_regs->POWER_CONTROL = power_control;
-
 	return 0;
 }
 
-static int ti_am654_configure_power(const struct device *dev, enum sdhc_power power_mode)
+/*
+ * The controller ignores VDD1 Power On until its card detect debounce timer has expired, about
+ * one second after the module is powered; the Linux driver of this controller works around the
+ * same behavior. sdhc_standard_set_io() fails with -EIO when the bit does not read back: repeat
+ * it until the bus power is on.
+ */
+static int ti_am654_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 {
-	const struct ti_am654_config *config = DEV_CFG(dev);
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
+	k_timepoint_t end = sys_timepoint_calc(K_MSEC(TI_AM654_POWER_ON_TIMEOUT_MS));
 	int rv;
 
-	switch (power_mode) {
-	case SDHC_POWER_ON: {
-		if (config->vmmc != NULL) {
-			rv = regulator_enable(config->vmmc);
-			if (rv != 0) {
-				LOG_ERR("Failed to enable regulator");
-				return rv;
-			}
+	while (true) {
+		rv = sdhc_standard_set_io(dev, ios);
+		if ((rv != -EIO) || (ios->power_mode != SDHC_POWER_ON) ||
+		    ((sdhc_standard_read8(dev, SDHC_REG_POWER_CTRL) & SDHC_POWER_CTRL_BUS_POWER) !=
+		     0U) ||
+		    sys_timepoint_expired(end)) {
+			return rv;
 		}
 
-		/* enable power */
-		hc_regs->POWER_CONTROL |= TI_AM654_POWER_CONTROL_SD_BUS_POWER;
+		k_msleep(TI_AM654_POWER_ON_POLL_MS);
+	}
+}
 
-		break;
+static int ti_am654_power_off(const struct device *dev)
+{
+	const struct ti_am654_config *config = dev->config;
+	struct ti_am654_data *data = dev->data;
+	/* Only cut the power: the other settings are applied when the card is powered again */
+	struct sdhc_io off = {.power_mode = SDHC_POWER_OFF};
+	int rv;
+
+	/* The DLL is disabled before the SD clock stops */
+	DEV_SS_REGS(dev)->PHY_CTRL_1 &= ~TI_AM654_PHY_CTRL_1_ENDLL;
+
+	rv = sdhc_standard_set_io(dev, &off);
+	if (rv != 0) {
+		return rv;
 	}
 
-	case SDHC_POWER_OFF: {
-		if (config->vmmc != NULL) {
-			rv = regulator_disable(config->vmmc);
-			if (rv != 0) {
-				LOG_ERR("Failed to disable regulator");
-				return rv;
-			}
+	if ((config->vmmc != NULL) && (data->ios.power_mode == SDHC_POWER_ON)) {
+		rv = regulator_disable(config->vmmc);
+		if (rv != 0) {
+			LOG_ERR("Failed to disable regulator");
+			return rv;
 		}
+	}
 
-		/* disable power */
-		hc_regs->POWER_CONTROL &= ~TI_AM654_POWER_CONTROL_SD_BUS_POWER;
-
-		break;
-	}
-	default: {
-		LOG_ERR("invalid power mode");
-		return -EINVAL;
-	}
-	}
+	data->ios.power_mode = SDHC_POWER_OFF;
+	data->ios.clock = 0;
 
 	return 0;
 }
 
 static int ti_am654_set_io(const struct device *dev, struct sdhc_io *ios)
 {
-	struct ti_am654_data *data = DEV_DATA(dev);
+	const struct ti_am654_config *config = dev->config;
+	struct ti_am654_data *data = dev->data;
+	struct sdhc_io std_ios = *ios;
+	struct sdhc_io next = data->ios;
+	bool power_on;
+	bool retime;
 	int rv;
-	bool reconfigure = false;
 
-	LOG_DBG("SDHC I/O: bus width %u, clk %uHz, power %s, voltage %s", ios->bus_width,
-		ios->clock, ios->power_mode == SDHC_POWER_ON ? "ON" : "OFF",
-		ios->signal_voltage == SD_VOL_1_8_V ? "1.8V" : "3.3V");
-
-	/* configure power */
 	if (ios->power_mode == SDHC_POWER_OFF) {
-		/* save */
-		data->ios = *ios;
-		return ti_am654_configure_power(dev, ios->power_mode);
-	} else if (ios->power_mode != data->ios.power_mode) {
-		/* reconfigure all ios as the card is just powered on again. */
-		reconfigure = true;
+		return ti_am654_power_off(dev);
 	}
 
-	if (ios->clock > data->props.f_max) {
-		LOG_ERR("Invalid clock frequency: %uHz", ios->clock);
-		return -EINVAL;
+	/* Unset members keep the current setting, as in the standard core */
+	next.clock = ios->clock;
+	if (ios->power_mode != 0) {
+		next.power_mode = ios->power_mode;
+	}
+	if (ios->bus_width != 0) {
+		next.bus_width = ios->bus_width;
+	}
+	if (ios->timing != 0) {
+		next.timing = ios->timing;
+	}
+	if (ios->signal_voltage != 0) {
+		next.signal_voltage = ios->signal_voltage;
 	}
 
-	if (ios->bus_width == SDHC_BUS_WIDTH8BIT &&
-	    data->props.host_caps.bus_8_bit_support == false) {
-		LOG_ERR("Bus width not supported");
-		return -ENOTSUP;
+	if (next.timing == SDHC_TIMING_HS400) {
+		if (!data->host.props.hs400_support) {
+			return -ENOTSUP;
+		}
+		/*
+		 * The standard UHS Mode Select field has no HS400 value: have the core select
+		 * HS200, ti_am654_configure_timing() replaces it.
+		 */
+		std_ios.timing = SDHC_TIMING_HS200;
 	}
 
-	if (ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) {
-		LOG_ERR("Open drain is not supported");
-		return -ENOTSUP;
-	}
+	/*
+	 * The core starts the SD clock again when the card is powered on, and programs the
+	 * other settings when they change. The PHY is set up again in both cases.
+	 */
+	power_on = (next.power_mode == SDHC_POWER_ON) && (data->ios.power_mode != SDHC_POWER_ON);
+	retime = power_on || (next.clock != data->ios.clock) || (next.timing != data->ios.timing);
 
-	/* configure bus width */
-	if (reconfigure || ios->bus_width != data->ios.bus_width) {
-		ti_am654_configure_bus_width(dev, ios->bus_width);
-	}
-
-	/* configure voltage */
-	if (reconfigure || ios->signal_voltage != data->ios.signal_voltage
-		|| ios->timing != data->ios.timing) {
-		rv = ti_am654_configure_voltage(dev, ios->signal_voltage, ios->timing);
+	if (power_on && (config->vmmc != NULL)) {
+		rv = regulator_enable(config->vmmc);
 		if (rv != 0) {
+			LOG_ERR("Failed to enable regulator");
 			return rv;
 		}
 	}
 
-	/* set clock */
-	if (reconfigure || ios->clock != data->ios.clock || ios->clock == 0) {
-		rv = ti_am654_configure_clock(dev, ios->clock);
-		if (rv != 0) {
-			return rv;
+	/* The I/O supply changes before the core switches the signal voltage of the controller */
+	rv = 0;
+	if ((next.signal_voltage != 0) &&
+	    (power_on || (next.signal_voltage != data->ios.signal_voltage))) {
+		rv = ti_am654_configure_vqmmc(dev, next.signal_voltage);
+	}
+
+	if (rv == 0) {
+		if (retime) {
+			/* The DLL is disabled before the SD clock changes */
+			DEV_SS_REGS(dev)->PHY_CTRL_1 &= ~TI_AM654_PHY_CTRL_1_ENDLL;
+		}
+
+		rv = ti_am654_standard_set_io(dev, &std_ios);
+		if ((rv == 0) && retime && (next.clock != 0)) {
+			rv = ti_am654_configure_timing(dev, next.timing, next.clock);
+		}
+
+		if ((rv != 0) && retime) {
+			/* The PHY is not set up for the SD clock: do it with the next settings */
+			data->ios.clock = 0;
 		}
 	}
 
-	/* configure timing */
-	if (reconfigure || ios->timing != data->ios.timing || ios->clock != data->ios.clock) {
-		rv = ti_am654_configure_timing(dev, ios->timing, ios->clock);
-		if (rv != 0) {
-			return rv;
+	if (rv != 0) {
+		if (power_on && (config->vmmc != NULL)) {
+			(void)regulator_disable(config->vmmc);
 		}
+		return rv;
 	}
 
-	/* configure power */
-	if (ios->power_mode != data->ios.power_mode) {
-		rv = ti_am654_configure_power(dev, ios->power_mode);
-		if (rv != 0) {
-			return rv;
-		}
-	}
-
-	/* save */
-	data->ios = *ios;
+	data->ios = next;
 
 	return 0;
 }
 
+/*
+ * The standard core stops CMD18 and CMD25 with Auto CMD12. The specification requires Auto CMD23
+ * for them in SDR104: replace it in the Transfer Mode that the core writes, and set the block
+ * count that Auto CMD23 sends in Argument 2.
+ */
+static void ti_am654_write32(const struct device *dev, uint32_t reg, uint32_t value)
+{
+	mm_reg_t base = SDHC_STANDARD_DEV_MMIO_GET(dev);
+	struct ti_am654_data *data = dev->data;
+
+	if ((reg == SDHC_REG_TRANSFER_MODE) && ((value & SDHC_TRANSFER_MODE_AUTO_CMD12) != 0U) &&
+	    (data->ios.timing == SDHC_TIMING_SDR104)) {
+		value &= ~SDHC_TRANSFER_MODE_AUTO_CMD12;
+		value |= SDHC_TRANSFER_MODE_AUTO_CMD23;
+		/* The Block Count register is the upper half of the Block Size word */
+		sys_write32(sys_read32(base + SDHC_REG_BLOCK_SIZE) >> 16,
+			    base + SDHC_REG_SDMA_SYS_ADDR_ARG2);
+	}
+
+	sys_write32(value, base + reg);
+}
+
+static struct sdhc_standard_host_ops ti_am654_ops = {
+	.write32 = ti_am654_write32,
+};
+
 static int ti_am654_send_tuning_data(const struct device *dev)
 {
-	struct ti_am654_data *data = DEV_DATA(dev);
-	const uint8_t *expected_buf = NULL;
-	struct sdhc_command cmd;
-	struct sdhc_data dat;
+	const struct ti_am654_config *config = dev->config;
+	struct ti_am654_data *data = dev->data;
 	uint8_t rd_buf[sizeof(ti_am654_tuning_blk_8_bit)] = {0};
-	int rv = 0;
-
-	if (DEV_CFG(dev)->is_embedded) {
-		cmd.opcode = MMC_SEND_TUNING_BLOCK;
-	} else {
-		cmd.opcode = SD_SEND_TUNING_BLOCK;
-	}
-	cmd.response_type = SD_RSP_TYPE_R1;
-	cmd.timeout_ms = AM654_CMD_TIMEOUT;
-	cmd.retries = 0;
-	cmd.arg = 0;
+	const uint8_t *expected_buf;
+	struct sdhc_command cmd = {
+		.opcode = config->is_embedded ? MMC_SEND_TUNING_BLOCK : SD_SEND_TUNING_BLOCK,
+		.response_type = SD_RSP_TYPE_R1,
+		.timeout_ms = TI_AM654_TUNING_TIMEOUT_MS,
+	};
+	struct sdhc_data dat = {
+		.data = rd_buf,
+		.blocks = 1,
+		.timeout_ms = TI_AM654_TUNING_TIMEOUT_MS,
+	};
+	uint16_t error;
+	int rv;
 
 	if (data->ios.bus_width == SDHC_BUS_WIDTH8BIT) {
 		expected_buf = ti_am654_tuning_blk_8_bit;
@@ -1540,13 +702,14 @@ static int ti_am654_send_tuning_data(const struct device *dev)
 		dat.block_size = sizeof(ti_am654_tuning_blk_4_bit);
 	}
 
-	dat.data = rd_buf;
-	dat.timeout_ms = AM654_DATA_TIMEOUT;
-	dat.blocks = 1;
-
-	rv = ti_am654_request(dev, &cmd, &dat);
-
+	/*
+	 * A tuning block is expected to fail at some tap delays. Issue it without the error
+	 * recovery of sdhc_standard_request(), whose abort command an SD card that is back in
+	 * the transfer state rejects, and reset the CMD and DAT circuits instead.
+	 */
+	rv = sdhc_standard_transfer(dev, &cmd, &dat, &error);
 	if (rv != 0) {
+		(void)sdhc_standard_reset(dev);
 		return rv;
 	}
 
@@ -1589,7 +752,7 @@ static int ti_am654_calculate_itap(struct ti_am654_tuning_window *fail_window, u
 
 static int ti_am654_execute_manual_tuning(const struct device *dev)
 {
-	struct ti_am654_data *data = DEV_DATA(dev);
+	struct ti_am654_data *data = dev->data;
 	enum sdhc_timing_mode timing = data->ios.timing;
 	struct ti_am654_tap_delay_config delay_config = data->delay_config[timing];
 	struct ti_am654_tuning_window fail_window[TI_AM654_PHY_CTRL_4_ITAPDLYSEL_VAL_MAX + 1];
@@ -1635,19 +798,20 @@ static int ti_am654_execute_manual_tuning(const struct device *dev)
 
 static int ti_am654_execute_tuning(const struct device *dev)
 {
-	struct ti_am654_data *data = DEV_DATA(dev);
+	struct ti_am654_data *data = dev->data;
 	enum sdhc_timing_mode timing = data->ios.timing;
 	struct ti_am654_tap_delay_config *delay_config = &data->delay_config[timing];
-	int rv;
+	int rv = -EIO;
 
 	switch (timing) {
 	case SDHC_TIMING_SDR104:
 	case SDHC_TIMING_HS200:
 		break;
 	case SDHC_TIMING_SDR50:
-		if (data->props.host_caps.sdr50_needs_tuning) {
+		if (data->host.props.host_caps.sdr50_needs_tuning) {
 			break;
 		}
+		__fallthrough;
 	default:
 		LOG_ERR("invalid timing mode for tuning");
 		return -ENOTSUP;
@@ -1671,107 +835,28 @@ static int ti_am654_execute_tuning(const struct device *dev)
 	return rv;
 }
 
-static int ti_am654_get_card_present(const struct device *dev)
-{
-	return !!(DEV_HC_REGS(dev)->PRESENTSTATE & TI_AM654_PRESENTSTATE_CARD_INSERTED);
-}
-
-static int ti_am654_card_busy(const struct device *dev)
-{
-	uint32_t presentstate = DEV_HC_REGS(dev)->PRESENTSTATE;
-	uint32_t lines = TI_AM654_PRESENTSTATE_SDIF_DAT0IN | TI_AM654_PRESENTSTATE_SDIF_DAT1IN |
-			 TI_AM654_PRESENTSTATE_SDIF_DAT2IN | TI_AM654_PRESENTSTATE_SDIF_DAT3IN;
-
-	if (DEV_CFG(dev)->is_embedded) {
-		lines |= TI_AM654_PRESENTSTATE_SDIF_DAT4IN | TI_AM654_PRESENTSTATE_SDIF_DAT5IN |
-			 TI_AM654_PRESENTSTATE_SDIF_DAT6IN | TI_AM654_PRESENTSTATE_SDIF_DAT7IN;
-	}
-
-	return !(presentstate & lines);
-}
-
-static int ti_am654_enable_interrupt(const struct device *dev, sdhc_interrupt_cb_t callback,
-				     int sources, void *user_data)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-
-	data->callback = callback;
-	data->user_data = user_data;
-
-	if (sources & SDHC_INT_SDIO) {
-		return -ENOTSUP;
-	}
-
-	if (sources & SDHC_INT_INSERTED) {
-		hc_regs->NORMAL_INTR_SIG_ENA |= TI_AM654_NORMAL_INTR_CARD_INSERTION;
-		hc_regs->NORMAL_INTR_STS_ENA |= TI_AM654_NORMAL_INTR_CARD_INSERTION;
-	}
-
-	if (sources & SDHC_INT_REMOVED) {
-		hc_regs->NORMAL_INTR_SIG_ENA |= TI_AM654_NORMAL_INTR_CARD_REMOVAL;
-		hc_regs->NORMAL_INTR_STS_ENA |= TI_AM654_NORMAL_INTR_CARD_REMOVAL;
-	}
-
-	return 0;
-}
-
-static int ti_am654_disable_interrupt(const struct device *dev, int sources)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-
-	if (sources & SDHC_INT_SDIO) {
-		return -ENOTSUP;
-	}
-
-	if (sources & SDHC_INT_INSERTED) {
-		hc_regs->NORMAL_INTR_SIG_ENA &= ~TI_AM654_NORMAL_INTR_CARD_INSERTION;
-		hc_regs->NORMAL_INTR_STS_ENA &= ~TI_AM654_NORMAL_INTR_CARD_INSERTION;
-	}
-
-	if (sources & SDHC_INT_REMOVED) {
-		hc_regs->NORMAL_INTR_SIG_ENA &= ~TI_AM654_NORMAL_INTR_CARD_REMOVAL;
-		hc_regs->NORMAL_INTR_STS_ENA &= ~TI_AM654_NORMAL_INTR_CARD_REMOVAL;
-	}
-
-	return 0;
-}
-
 static void ti_am654_init_host_props(const struct device *dev)
 {
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = dev->data;
-	struct sdhc_host_props *props = &data->props;
-	uint64_t max_current_caps = hc_regs->MAX_CURRENT_CAP;
-	uint64_t caps = hc_regs->CAPABILITIES;
+	struct sdhc_host_props *props = &DEV_DATA(dev)->props;
+	uint32_t max_current = sdhc_standard_read32(dev, SDHC_REG_MAX_CURRENT_CAP);
 
 	/* max current */
-	props->max_current_180 = FIELD_GET(TI_AM654_MAX_CURRENT_CAP_VDD1_1P8V, max_current_caps)
-				 << 2;
-	props->max_current_300 = FIELD_GET(TI_AM654_MAX_CURRENT_CAP_VDD1_3P0V, max_current_caps)
-				 << 2;
-	props->max_current_330 = FIELD_GET(TI_AM654_MAX_CURRENT_CAP_VDD1_3P3V, max_current_caps)
-				 << 2;
-
-	/* copy capabilities to bitfield struct */
-	BUILD_ASSERT(sizeof(props->host_caps) == sizeof(caps),
-		     "SDHCI host capabilities do not fit the register");
-	props->host_caps = *(const struct sdhc_host_caps *)(&caps);
+	props->max_current_180 = FIELD_GET(TI_AM654_MAX_CURRENT_CAP_VDD1_1P8V, max_current) *
+				 TI_AM654_MAX_CURRENT_CAP_UNIT_MA;
+	props->max_current_300 = FIELD_GET(TI_AM654_MAX_CURRENT_CAP_VDD1_3P0V, max_current) *
+				 TI_AM654_MAX_CURRENT_CAP_UNIT_MA;
+	props->max_current_330 = FIELD_GET(TI_AM654_MAX_CURRENT_CAP_VDD1_3P3V, max_current) *
+				 TI_AM654_MAX_CURRENT_CAP_UNIT_MA;
 
 	/* extra capabilities */
-	if (!(caps & TI_AM654_CAPABILITIES_BUS_HS400_SUPPORT)) {
+	if ((sdhc_standard_read64(dev, SDHC_REG_CAPABILITIES) &
+	     TI_AM654_CAPABILITIES_BUS_HS400_SUPPORT) == 0U) {
 		props->hs400_support = false;
 	}
+	/* HS400 enhanced strobe is not implemented */
+	props->hs400_enhanced_strobe_support = false;
+	/* The controller has four data lines whether or not the devicetree tells the bus width */
 	props->bus_4_bit_support = true;
-}
-
-static int ti_am654_get_host_props(const struct device *dev, struct sdhc_host_props *props)
-{
-	struct ti_am654_data *data = dev->data;
-
-	*props = data->props;
-
-	return 0;
 }
 
 static int ti_am654_phy_calib(const struct device *dev)
@@ -1805,25 +890,27 @@ static int ti_am654_phy_calib(const struct device *dev)
 
 static int ti_am654_init(const struct device *dev)
 {
-	const struct ti_am654_config *config = DEV_CFG(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-	struct ti_am654_hc_regs *hc_regs;
+	const struct ti_am654_config *config = dev->config;
+	struct ti_am654_data *data = dev->data;
 	struct ti_am654_ss_regs *ss_regs;
-	uint16_t normal_intr;
-	uint16_t error_intr;
 	uint32_t ctl_cfg_2;
 	int rv;
 
-	DEVICE_MMIO_NAMED_MAP(dev, host, K_MEM_CACHE_NONE);
-	DEVICE_MMIO_NAMED_MAP(dev, subsys, K_MEM_CACHE_NONE);
+	sdhc_standard_host_init(dev);
+	device_map(&data->ss_base, config->ss_addr, config->ss_size, K_MEM_CACHE_NONE);
 
-	hc_regs = DEV_HC_REGS(dev);
 	ss_regs = DEV_SS_REGS(dev);
 
-	config->irq_func(dev);
-	k_event_init(&data->irq_event);
+	/* The standard core uses the Programmable Clock Mode if the controller has one */
+	data->host.programmable_clock = true;
+#ifdef CONFIG_SDHC_TI_AM654_ENABLE_ADMA
+	data->host.adma2_table = data->adma2_table;
+	data->host.adma2_table_size = sizeof(data->adma2_table);
+#endif /* CONFIG_SDHC_TI_AM654_ENABLE_ADMA */
+	/* Bus speed mode of a controller that was reset */
+	data->ios.timing = SDHC_TIMING_LEGACY;
 
-	rv = ti_am654_reset_all(dev);
+	rv = sdhc_standard_init(dev);
 	if (rv != 0) {
 		LOG_ERR("failed to reset the controller");
 		return rv;
@@ -1850,101 +937,32 @@ static int ti_am654_init(const struct device *dev)
 	/* set slot type */
 	ctl_cfg_2 = ss_regs->CTL_CFG_2;
 	ctl_cfg_2 &= ~TI_AM654_CTL_CFG_2_SLOTTYPE;
-	ctl_cfg_2 |= FIELD_PREP(TI_AM654_CTL_CFG_2_SLOTTYPE, data->props.host_caps.slot_type);
+	ctl_cfg_2 |= FIELD_PREP(TI_AM654_CTL_CFG_2_SLOTTYPE, data->host.props.host_caps.slot_type);
 	ss_regs->CTL_CFG_2 = ctl_cfg_2;
-
-	/* enable version 4 */
-	hc_regs->HOST_CONTROL2 |= TI_AM654_HOST_CONTROL2_HOST_VER40_ENA;
 
 	/* force card detect if required */
 	if (config->fails_without_test_cd) {
-		hc_regs->HOST_CONTROL1 |=
-			(TI_AM654_HOST_CONTROL1_CD_TEST_LEVEL | TI_AM654_HOST_CONTROL1_CD_SIG_SEL);
+		sdhc_standard_write8(dev, SDHC_REG_HOST_CTRL1,
+				     sdhc_standard_read8(dev, SDHC_REG_HOST_CTRL1) |
+					     TI_AM654_HOST_CTRL1_CD_TEST_LEVEL |
+					     TI_AM654_HOST_CTRL1_CD_SIG_SEL);
 	}
 
-	if (IS_ENABLED(CONFIG_SDHC_TI_AM654_ENABLE_ADMA)) {
-		hc_regs->HOST_CONTROL1 &= ~TI_AM654_HOST_CONTROL1_DMA_SELECT;
-		hc_regs->HOST_CONTROL1 |= FIELD_PREP(TI_AM654_HOST_CONTROL1_DMA_SELECT,
-						     TI_AM654_HOST_CONTROL1_DMA_SELECT_VAL_ADMA2);
-
-		/* 64 bit addressing and 26 bit length mode */
-		hc_regs->HOST_CONTROL2 |= (TI_AM654_HOST_CONTROL2_ADMA2_LEN_MODE |
-					   TI_AM654_HOST_CONTROL2_BIT64_ADDRESSING);
-	}
-
-	/* enable interrupts */
-	normal_intr = TI_AM654_NORMAL_INTR_CMD_COMPLETE | TI_AM654_NORMAL_INTR_XFER_COMPLETE |
-		      TI_AM654_NORMAL_INTR_BUF_RD_READY | TI_AM654_NORMAL_INTR_BUF_WR_READY;
-	error_intr = TI_AM654_ERROR_INTR_ALL;
-
-	hc_regs->NORMAL_INTR_SIG_ENA |= normal_intr;
-	hc_regs->NORMAL_INTR_STS_ENA |= normal_intr;
-	hc_regs->ERROR_INTR_SIG_ENA |= error_intr;
-	hc_regs->ERROR_INTR_STS_ENA |= error_intr;
+	config->irq_func(dev);
 
 	return 0;
 }
 
-static void ti_am654_isr(const struct device *dev)
-{
-	struct ti_am654_hc_regs *hc_regs = DEV_HC_REGS(dev);
-	struct ti_am654_data *data = DEV_DATA(dev);
-
-	uint16_t nstatus = hc_regs->NORMAL_INTR_STS;
-	uint16_t estatus = hc_regs->ERROR_INTR_STS;
-
-	if (estatus) {
-		hc_regs->ERROR_INTR_STS |= estatus;
-		k_event_post(&data->irq_event, TI_AM654_K_EVENT_ERRORS(estatus));
-	}
-
-	if (nstatus & TI_AM654_NORMAL_INTR_CMD_COMPLETE) {
-		hc_regs->NORMAL_INTR_STS = TI_AM654_NORMAL_INTR_CMD_COMPLETE;
-		k_event_post(&data->irq_event, TI_AM654_NORMAL_INTR_CMD_COMPLETE);
-	}
-
-	if (nstatus & TI_AM654_NORMAL_INTR_XFER_COMPLETE) {
-		hc_regs->NORMAL_INTR_STS = TI_AM654_NORMAL_INTR_XFER_COMPLETE;
-		k_event_post(&data->irq_event, TI_AM654_NORMAL_INTR_XFER_COMPLETE);
-	}
-
-	if (nstatus & TI_AM654_NORMAL_INTR_BUF_WR_READY) {
-		hc_regs->NORMAL_INTR_STS = TI_AM654_NORMAL_INTR_BUF_WR_READY;
-		k_event_post(&data->irq_event, TI_AM654_NORMAL_INTR_BUF_WR_READY);
-	}
-
-	if (nstatus & TI_AM654_NORMAL_INTR_BUF_RD_READY) {
-		hc_regs->NORMAL_INTR_STS = TI_AM654_NORMAL_INTR_BUF_RD_READY;
-		k_event_post(&data->irq_event, TI_AM654_NORMAL_INTR_BUF_RD_READY);
-	}
-
-	if (nstatus & TI_AM654_NORMAL_INTR_CARD_INSERTION) {
-		hc_regs->NORMAL_INTR_STS |= TI_AM654_NORMAL_INTR_CARD_INSERTION;
-
-		if (data->callback != NULL && ti_am654_get_card_present(dev)) {
-			data->callback(dev, SDHC_INT_INSERTED, data->user_data);
-		}
-	}
-
-	if (nstatus & TI_AM654_NORMAL_INTR_CARD_REMOVAL) {
-		hc_regs->NORMAL_INTR_STS |= TI_AM654_NORMAL_INTR_CARD_REMOVAL;
-
-		if (data->callback != NULL && !ti_am654_get_card_present(dev)) {
-			data->callback(dev, SDHC_INT_REMOVED, data->user_data);
-		}
-	}
-}
-
 static DEVICE_API(sdhc, ti_am654_api) = {
-	.reset = ti_am654_reset_all,
-	.request = ti_am654_request,
+	.reset = sdhc_standard_reset,
+	.request = sdhc_standard_request,
 	.set_io = ti_am654_set_io,
-	.enable_interrupt = ti_am654_enable_interrupt,
-	.disable_interrupt = ti_am654_disable_interrupt,
-	.get_card_present = ti_am654_get_card_present,
+	.enable_interrupt = sdhc_standard_enable_interrupt,
+	.disable_interrupt = sdhc_standard_disable_interrupt,
+	.get_card_present = sdhc_standard_get_card_present,
 	.execute_tuning = ti_am654_execute_tuning,
-	.card_busy = ti_am654_card_busy,
-	.get_host_props = ti_am654_get_host_props,
+	.card_busy = sdhc_standard_card_busy,
+	.get_host_props = sdhc_standard_get_host_props,
 };
 
 #define TI_AM654_TIMING_DELAY(n, timing)                                                           \
@@ -1973,14 +991,17 @@ static DEVICE_API(sdhc, ti_am654_api) = {
 	PINCTRL_DT_INST_DEFINE(n);                                                                 \
 	static void ti_am654_##n##_irq_func(const struct device *dev)                              \
 	{                                                                                          \
-		IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority), ti_am654_isr,               \
+		IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority), sdhc_standard_isr,          \
 			    DEVICE_DT_INST_GET(n), DT_INST_IRQ(0, flags));                         \
 		irq_enable(DT_INST_IRQN(n));                                                       \
 	}                                                                                          \
                                                                                                    \
 	static const struct ti_am654_config ti_am654_##n##_config = {                              \
-		DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(host, DT_DRV_INST(n)),                          \
-		DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(subsys, DT_DRV_INST(n)),                        \
+		.host = SDHC_STANDARD_COMMON_CONFIG_DT_INST_INIT_REG(                              \
+			n, &ti_am654_ops, DT_INST_REG_ADDR_BY_NAME(n, host),                       \
+			DT_INST_REG_SIZE_BY_NAME(n, host)),                                        \
+		.ss_addr = DT_INST_REG_ADDR_BY_NAME(n, subsys),                                    \
+		.ss_size = DT_INST_REG_SIZE_BY_NAME(n, subsys),                                    \
 		.is_embedded = DT_INST_PROP(n, ti_is_embedded),                                    \
 		.dll_present = DT_INST_PROP(n, ti_dll_present),                                    \
 		.fails_without_test_cd = DT_INST_PROP(n, ti_fails_without_test_cd),                \
@@ -1998,14 +1019,6 @@ static DEVICE_API(sdhc, ti_am654_api) = {
                                                                                                    \
 	static struct ti_am654_data ti_am654_##n##_data = {                                        \
 		.delay_config = TI_AM654_TIMING_DELAY_LIST(n),                                     \
-		.props =                                                                           \
-			{                                                                          \
-				.f_min = DT_INST_PROP(n, min_bus_freq),                            \
-				.f_max = DT_INST_PROP(n, max_bus_freq),                            \
-				.power_delay = DT_INST_PROP(n, power_delay_ms),                    \
-				.hs200_support = DT_INST_PROP(n, mmc_hs200_1_8v),                  \
-				.hs400_support = DT_INST_PROP(n, mmc_hs400_1_8v),                  \
-			},                                                                         \
 	};                                                                                         \
                                                                                                    \
 	DEVICE_DT_INST_DEFINE(n, &ti_am654_init, NULL, &ti_am654_##n##_data,                       \

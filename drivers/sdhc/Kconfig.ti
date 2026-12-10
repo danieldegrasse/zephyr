@@ -3,9 +3,10 @@
 
 config SDHC_TI_AM654
 	bool "TI AM654 SDHC driver"
+	select SDHC_STANDARD_CORE
+	select SDHC_STANDARD_CORE_IO_ACCESSORS
 	select SDHC_SUPPORTS_NATIVE_MODE
 	select SDHC_SUPPORTS_UHS
-	select EVENTS
 	select REGULATOR
 	default y
 	depends on DT_HAS_TI_AM654_SDHCI_ENABLED
@@ -19,17 +20,18 @@ config SDHC_TI_AM654_ENABLE_ADMA
 	default y
 	select CACHE_MANAGEMENT if CPU_HAS_DCACHE
 	help
-	  Enable ADMA2 for TI AM654 SDHC driver
-
-config SDHC_TI_AM654_ENABLE_AUTO_STOP
-	bool "Auto-stop commands"
-	default y
-	help
-	  Enable auto-CMD12/CMD23 during multi-block transactions
+	  Enable ADMA2 for TI AM654 SDHC driver. Data that ADMA2 cannot
+	  transfer is transferred through the Buffer Data Port: buffers that
+	  are not aligned to 4 bytes, read buffers that are not aligned to
+	  the data cache line size, and transfers that need more descriptor
+	  lines than SDHC_TI_AM654_ADMA_DESC_LEN.
 
 config SDHC_TI_AM654_ADMA_DESC_LEN
 	int "Maximum ADMA descriptor lines"
 	default 8
+	range 1 1024
+	depends on SDHC_TI_AM654_ENABLE_ADMA
 	help
-	  Maximum number of ADMA descriptor lines allowed
+	  Maximum number of ADMA descriptor lines allowed. One line
+	  describes at most 64 KiB of data.
 endif
