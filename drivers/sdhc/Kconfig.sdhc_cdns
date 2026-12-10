@@ -6,6 +6,7 @@ config CDNS_SDHC
 	default y
 	depends on DT_HAS_CDNS_SDHC_ENABLED
 	select SDHC_SUPPORTS_NATIVE_MODE
+	select SDHC_STANDARD_CORE
 	help
 	  Enable Cadence SDMMC Host Controller.
 
@@ -19,8 +20,8 @@ config CDNS_DESC_COUNT
 	int "Allocate number of descriptors"
 	default 8
 	help
-	  SD host controllers require DMA preparation for read and write operation.
-	  Creates static descriptors which can be used by ADMA. Devices should
-	  configure this flag if they require to transfer more than 8*64Kb of data.
+	  Number of ADMA2 descriptors allocated for each controller. One
+	  descriptor transfers up to 64 KiB. Data that needs more descriptors
+	  is transferred through the buffer data port instead.
 
 endif # CDNS_SDHC
