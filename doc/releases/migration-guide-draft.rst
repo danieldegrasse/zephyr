@@ -781,6 +781,42 @@ PTP Clock
   apply whenever :kconfig:option:`CONFIG_PTP_CLOCK_STM32_HAL` is enabled, even if
   :kconfig:option:`CONFIG_PTP_CLOCK_STM32_HAL_OUTPUT` is disabled. (:github:`121471`)
 
+SDHC
+====
+
+* The :dtcompatible:`adi,max32-sdhc`, :dtcompatible:`ambiq,sdio`, :dtcompatible:`arasan,sdhci-8.9a`,
+  :dtcompatible:`bflb,sdhc`, :dtcompatible:`cdns,sdhc`, :dtcompatible:`infineon,sdhc-sdio`,
+  :dtcompatible:`intel,emmc-host`, :dtcompatible:`microchip,sama7g5-sdmmc`,
+  :dtcompatible:`microchip,sdhc-g1`, :dtcompatible:`ti,am654-sdhci` and
+  :dtcompatible:`xlnx,versal-8.9a` drivers now run the sequences of the SD Host Controller Standard
+  Specification that the standard host core implements, instead of private or vendor HAL
+  implementations of them. Applications that use these controllers through the SD subsystem need
+  no changes. Applications that call the SDHC API directly must take the following into account:
+
+  * :c:func:`sdhc_hw_reset` resets the command and data circuits of the controller and keeps its
+    I/O settings. Most of these drivers ran a software reset of the whole controller before.
+  * :c:func:`sdhc_card_busy` reports whether the card holds ``DAT0`` low.
+  * Multiple block read and write commands (CMD18 and CMD25) are always stopped by the controller,
+    with Auto CMD12, or with Auto CMD23 on :dtcompatible:`ti,am654-sdhci` in SDR104 mode.
+  * A failed command is followed by the error recovery sequence of the specification, which
+    stops a data transfer with an abort command, and is repeated :c:member:`sdhc_command.retries`
+    times.
+  * :c:func:`sdhc_set_io` returns ``-ENOTSUP`` for settings the controller does not support, and
+    ``-EIO`` when the controller does not turn the bus power on, which some controllers only do
+    with a card in the slot.
+
+  The following Kconfig options have been removed. Remove them from application configurations:
+
+  * ``CONFIG_INTEL_EMMC_HOST_ADMA``, ``CONFIG_INTEL_EMMC_HOST_AUTO_STOP`` and
+    ``CONFIG_INTEL_EMMC_HOST_BLOCK_GAP``. :kconfig:option:`CONFIG_INTEL_EMMC_HOST_DMA` alone now
+    selects ADMA2 transfers; SDMA transfers are no longer available.
+  * ``CONFIG_AMBIQ_SDIO_ASYNC`` and ``CONFIG_SDHC_AMBIQ_HANDLE_CACHE``. Transfers always complete
+    by interrupt and the driver maintains the data cache of DMA buffers.
+  * ``CONFIG_SDHC_TI_AM654_ENABLE_AUTO_STOP``.
+
+  The ``auto-cmd12`` and ``auto-cmd23`` properties of :dtcompatible:`microchip,sama7g5-sdmmc` no
+  longer have an effect.
+
 Sensor
 ======
 
