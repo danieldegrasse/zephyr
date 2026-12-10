@@ -241,7 +241,10 @@ void sdhc_standard_host_init(const struct device *dev)
 	const struct sdhc_standard_host_common_config *cfg = DEV_CFG(dev);
 	struct sdhc_standard_host_common_data *data = DEV_DATA(dev);
 
-	DEVICE_MMIO_NAMED_MAP(dev, sdhc_base, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
+	/* The direct map is only requested from kernels that provide it */
+	DEVICE_MMIO_NAMED_MAP(dev, sdhc_base,
+			      K_MEM_CACHE_NONE |
+			      (IS_ENABLED(CONFIG_KERNEL_DIRECT_MAP) ? K_MEM_DIRECT_MAP : 0U));
 
 	/* Device tree properties init */
 	sdhc_common_dt_props_init(&data->props, &cfg->common);
