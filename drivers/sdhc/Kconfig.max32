@@ -6,5 +6,6 @@ config SDHC_MAX32
 	default y
 	depends on DT_HAS_ADI_MAX32_SDHC_ENABLED
 	select SDHC_SUPPORTS_NATIVE_MODE
+	select SDHC_STANDARD_CORE
 	help
 	  sdhc driver for max32 family.
