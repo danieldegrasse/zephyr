@@ -6,6 +6,8 @@ config SDHC_BFLB
 	default y
 	depends on DT_HAS_BFLB_SDHC_ENABLED
 	select SDHC_SUPPORTS_NATIVE_MODE
+	select SDHC_STANDARD_CORE
+	select SDHC_STANDARD_CORE_IO_ACCESSORS
 	select PINCTRL
 	help
 	  Enable the Bouffalo Lab SD Host Controller driver.
@@ -16,7 +18,18 @@ config SDHC_BFLB_DMA
 	bool "Use DMA for Bouffalo lab SDHC"
 	default y
 	help
-	  Use ADMA2 (DMA system specific to the SDHC controller) instead of polling
-	  to transfer data faster.
+	  Use ADMA2 (DMA system specific to the SDHC controller) instead of the
+	  Buffer Data Port to transfer data faster. Data in buffers that ADMA2
+	  cannot use is still transferred through the Buffer Data Port.
+
+if SDHC_BFLB_DMA
+
+# ADMA2 needs 4-byte aligned buffers. With D-cache enabled, it also needs read
+# buffers that cover full cache lines, which are invalidated after the transfer.
+config SDHC_BUFFER_ALIGNMENT
+	default DCACHE_LINE_SIZE if DCACHE
+	default 4
+
+endif # SDHC_BFLB_DMA
 
 endif
