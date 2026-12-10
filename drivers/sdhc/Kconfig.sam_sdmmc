@@ -9,6 +9,8 @@ config SAM_SDMMC
 	depends on DT_HAS_MICROCHIP_SAMA7G5_SDMMC_ENABLED
 	select CACHE_MANAGEMENT
 	select PINCTRL
+	select SDHC_STANDARD_CORE
+	select SDHC_STANDARD_CORE_IO_ACCESSORS
 	select SDHC_SUPPORTS_NATIVE_MODE
 	help
 	  Enable the Microchip SAM SDMMC MMC/SD card driver.

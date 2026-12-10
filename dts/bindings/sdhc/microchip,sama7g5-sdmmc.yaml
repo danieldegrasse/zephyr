@@ -58,9 +58,11 @@ properties:
   auto-cmd12:
     type: boolean
     description: |
-      Enable auto command CMD12.
+      Not used: multiple block read and write commands always use
+      Auto CMD12.
 
   auto-cmd23:
     type: boolean
     description: |
-      Enable auto command CMD23.
+      Not used: multiple block read and write commands always use
+      Auto CMD12.
