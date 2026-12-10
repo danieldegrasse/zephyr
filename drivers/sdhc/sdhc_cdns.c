@@ -11,26 +11,25 @@
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/reset.h>
 
+#include "sdhc_standard_core.h"
 #include "sdhc_cdns_ll.h"
 
-#define SDHC_CDNS_DESC_SIZE	(1<<20)
 #define COMBOPHY_ADDR_MASK	0x0000FFFFU
 
-#define DEV_CFG(_dev)	((const struct sdhc_cdns_config *)(_dev)->config)
-#define DEV_DATA(_dev)	((struct sdhc_cdns_data *const)(_dev)->data)
+/* Time for the card detection to settle after the controller reset */
+#define SDHC_CDNS_CARD_DETECT_DELAY_US	100000U
 
 LOG_MODULE_REGISTER(sdhc_cdns, CONFIG_SDHC_LOG_LEVEL);
 
-/* SDMMC operations FPs are the element of structure*/
-static const struct sdhc_cdns_ops *cdns_sdmmc_ops;
-
 struct sdhc_cdns_config {
-	DEVICE_MMIO_NAMED_ROM(reg_base);
-	DEVICE_MMIO_NAMED_ROM(combo_phy);
+	/* Standard host configuration: SRS registers, shall be the first member */
+	struct sdhc_standard_host_common_config host;
+	/* Physical address of the HRS registers, the start of "reg_base" */
+	uintptr_t hrs_addr;
+	/* Address of the combo PHY registers on the HRS04 access port */
+	uint32_t combophy;
 	/* Clock rate for host */
 	uint32_t clk_rate;
-	/* power delay prop for host */
-	uint32_t power_delay_ms;
 	/* run time device structure */
 	const struct device *cdns_clk_dev;
 	/* type to identify a clock controller sub-system */
@@ -42,110 +41,23 @@ struct sdhc_cdns_config {
 };
 
 struct sdhc_cdns_data {
-	DEVICE_MMIO_NAMED_RAM(reg_base);
-	DEVICE_MMIO_NAMED_RAM(combo_phy);
-	/* Host controller parameters */
-	struct sdhc_cdns_params params;
-	/* sdmmc device informartaion for host */
-	struct sdmmc_device_info info;
-	/* Input/Output configuration */
-	struct sdhc_io host_io;
+	/* Standard host data, shall be the first member */
+	struct sdhc_standard_host_common_data host;
+	/* Address of the HRS registers */
+	mm_reg_t hrs_base;
 };
-
-static int sdhc_cdns_request(const struct device *dev,
-	struct sdhc_command *cmd,
-	struct sdhc_data *data)
-{
-	int ret = 0;
-	struct sdmmc_cmd cdns_sdmmc_cmd;
-
-	if (cmd == NULL) {
-		LOG_ERR("Wrong CMD parameter");
-		return -EINVAL;
-	}
-
-	/* Initialization of command structure */
-	cdns_sdmmc_cmd.cmd_idx =  cmd->opcode;
-	cdns_sdmmc_cmd.cmd_arg = cmd->arg;
-	cdns_sdmmc_cmd.resp_type = (cmd->response_type & SDHC_NATIVE_RESPONSE_MASK);
-
-	/* Sending command as per the data or non data */
-	if (data) {
-		ret = cdns_sdmmc_ops->prepare(data->block_addr, (uintptr_t)data->data,
-				data);
-		if (ret != 0) {
-			LOG_ERR("DMA Prepare failed");
-			return -EINVAL;
-		}
-	}
-
-	ret = cdns_sdmmc_ops->send_cmd(&cdns_sdmmc_cmd, data);
-
-	if (ret == 0) {
-		if (cmd->opcode == SD_READ_SINGLE_BLOCK || cmd->opcode == SD_APP_SEND_SCR ||
-			cmd->opcode == SD_READ_MULTIPLE_BLOCK) {
-
-			if (data == NULL) {
-				LOG_ERR("Invalid data parameter");
-				return -ENODATA;
-			}
-			ret = cdns_sdmmc_ops->cache_invd(data->block_addr, (uintptr_t)data->data,
-				data->blocks * data->block_size);
-			if (ret != 0) {
-				return ret;
-			}
-		}
-	}
-	/* copying all responses as per response type */
-	for (int i = 0; i < 4; i++) {
-		cmd->response[i] = cdns_sdmmc_cmd.resp_data[i];
-	}
-	return ret;
-}
-
-static int sdhc_cdns_get_card_present(const struct device *dev)
-{
-	return cdns_sdmmc_ops->card_present();
-}
-
-static int sdhc_cdns_card_busy(const struct device *dev)
-{
-	return cdns_sdmmc_ops->busy();
-}
-
-static int sdhc_cdns_get_host_props(const struct device *dev,
-	struct sdhc_host_props *props)
-{
-	const struct sdhc_cdns_config *sdhc_config = DEV_CFG(dev);
-
-	memset(props, 0, sizeof(struct sdhc_host_props));
-	props->f_min = SDMMC_CLOCK_400KHZ;
-	/*
-	 * default max speed is 25MHZ, as per SCR register
-	 * it will switch accordingly
-	 */
-	props->f_max = SD_CLOCK_25MHZ;
-	props->power_delay = sdhc_config->power_delay_ms;
-	props->host_caps.vol_330_support = true;
-	props->is_spi = false;
-	return 0;
-}
-
-static int sdhc_cdns_reset(const struct device *dev)
-{
-	return cdns_sdmmc_ops->reset();
-}
 
 static int sdhc_cdns_init(const struct device *dev)
 {
-	struct sdhc_cdns_data *const data = DEV_DATA(dev);
-	const struct sdhc_cdns_config *sdhc_config = DEV_CFG(dev);
+	struct sdhc_cdns_data *const data = dev->data;
+	const struct sdhc_cdns_config *sdhc_config = dev->config;
+	struct sdhc_host_props *props = &data->host.props;
+	uint32_t clk_rate;
 	int ret;
 
-	/* SDHC reg base */
-	DEVICE_MMIO_NAMED_MAP(dev, reg_base, K_MEM_CACHE_NONE);
-	/* ComboPhy reg base */
-	DEVICE_MMIO_NAMED_MAP(dev, combo_phy, K_MEM_CACHE_NONE);
+	/* HRS reg base */
+	device_map(&data->hrs_base, sdhc_config->hrs_addr, SDHC_CDNS_SRS_OFFSET,
+		   K_MEM_CACHE_NONE);
 
 	/* clock setting */
 	if (sdhc_config->clk_rate == 0U) {
@@ -155,21 +67,21 @@ static int sdhc_cdns_init(const struct device *dev)
 		}
 
 		ret = clock_control_get_rate(sdhc_config->cdns_clk_dev,
-			sdhc_config->clkid, &data->params.clk_rate);
+			sdhc_config->clkid, &clk_rate);
 
 		if (ret != 0) {
 			return ret;
 		}
 	} else {
-		data->params.clk_rate = sdhc_config->clk_rate;
+		clk_rate = sdhc_config->clk_rate;
 	}
 
-	/* Setting regbase */
-	data->params.reg_base = DEVICE_MMIO_NAMED_GET(dev, reg_base);
-	data->params.reg_phy = DEVICE_MMIO_NAMED_GET(dev, combo_phy);
-	data->params.combophy = (DEVICE_MMIO_NAMED_ROM_PTR((dev),
-		combo_phy)->phys_addr);
-	data->params.combophy = (data->params.combophy & COMBOPHY_ADDR_MASK);
+	/*
+	 * sdmclk is the base clock of the SD clock divider. It also clocks the data
+	 * timeout counter, which expires after t_sdmclk * 2^(13 + 2 + DTCV).
+	 */
+	data->host.base_clock_hz = clk_rate;
+	data->host.timeout_clock_hz = clk_rate;
 
 	/* resetting the lines */
 	if (sdhc_config->reset_sdmmc.dev != NULL) {
@@ -202,46 +114,53 @@ static int sdhc_cdns_init(const struct device *dev)
 		}
 	}
 
-	/* Init function to call lower layer file */
-	sdhc_cdns_sdmmc_init(&data->params, &data->info, &cdns_sdmmc_ops);
+	/* SRS reg base, Software Reset For All and the standard register setup */
+	sdhc_standard_host_init(dev);
 
-	ret = sdhc_cdns_reset(dev);
-	if (ret != 0U) {
-		LOG_ERR("Card reset failed");
+	ret = sdhc_standard_init(dev);
+	if (ret != 0) {
+		LOG_ERR("Host controller reset failed");
 		return ret;
 	}
 
-	/* Init operation called for register initialisation */
-	ret = cdns_sdmmc_ops->init();
-	if (ret != 0U) {
-		LOG_ERR("Card initialization failed");
+	/* Combo PHY and HRS I/O delay register initialisation */
+	ret = sdhc_cdns_phy_init(data->hrs_base, sdhc_config->combophy);
+	if (ret != 0) {
+		LOG_ERR("PHY initialization failed");
 		return ret;
 	}
 
-	return 0;
-}
+	/*
+	 * The PHY is only set up for the default speed mode at 3.3V, so the faster modes
+	 * of the Capabilities register are not advertised.
+	 */
+	props->f_min = SDMMC_CLOCK_400KHZ;
+	props->f_max = SD_CLOCK_25MHZ;
+	props->host_caps.vol_330_support = 1;
+	props->host_caps.high_spd_support = 0;
+	props->host_caps.sdr50_support = 0;
+	props->host_caps.sdr104_support = 0;
+	props->host_caps.ddr50_support = 0;
 
-static int sdhc_cdns_set_io(const struct device *dev, struct sdhc_io *ios)
-{
-	struct sdhc_cdns_data *data = dev->data;
-	struct sdhc_io *host_io = &data->host_io;
-
-	if (host_io->bus_width != ios->bus_width || host_io->clock !=
-		ios->clock) {
-		host_io->bus_width = ios->bus_width;
-		host_io->clock = ios->clock;
-		return cdns_sdmmc_ops->set_ios(ios->clock, ios->bus_width);
+	/* Card Inserted is valid once the card detection is debounced */
+	if (!WAIT_FOR((sdhc_standard_read32(dev, SDHC_REG_PRESENT_STATE) &
+		       SDHC_PRESENT_STATE_CARD_STABLE) != 0U,
+		      SDHC_CDNS_CARD_DETECT_DELAY_US, k_msleep(1))) {
+		LOG_WRN("Card detection is not stable");
 	}
+
 	return 0;
 }
 
 static DEVICE_API(sdhc, sdhc_cdns_api) = {
-	.request = sdhc_cdns_request,
-	.set_io = sdhc_cdns_set_io,
-	.get_host_props = sdhc_cdns_get_host_props,
-	.get_card_present = sdhc_cdns_get_card_present,
-	.reset = sdhc_cdns_reset,
-	.card_busy = sdhc_cdns_card_busy,
+	.request = sdhc_standard_request,
+	.set_io = sdhc_standard_set_io,
+	.get_host_props = sdhc_standard_get_host_props,
+	.get_card_present = sdhc_standard_get_card_present,
+	.reset = sdhc_standard_reset,
+	.card_busy = sdhc_standard_card_busy,
+	.enable_interrupt = sdhc_standard_enable_interrupt,
+	.disable_interrupt = sdhc_standard_disable_interrupt,
 };
 
 #define SDHC_CDNS_CLOCK_RATE_INIT(inst) \
@@ -264,29 +183,29 @@ static DEVICE_API(sdhc, sdhc_cdns_api) = {
 	.reset_softphy = RESET_DT_SPEC_INST_GET_BY_IDX(inst, 2),
 
 #define SDHC_CDNS_INIT(inst)						\
-	static struct sdhc_cdns_desc cdns_desc				\
-			[CONFIG_CDNS_DESC_COUNT];			\
+	static uint8_t __aligned(4) sdhc_cdns_adma2_table_##inst	\
+		[CONFIG_CDNS_DESC_COUNT * sizeof(struct sdhc_adma2_desc64)]; \
 									\
 	static const struct sdhc_cdns_config sdhc_cdns_config_##inst = {\
-		DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(			\
-				reg_base, DT_DRV_INST(inst)),		\
-		DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(			\
-				combo_phy, DT_DRV_INST(inst)),		\
+		.host = SDHC_STANDARD_COMMON_CONFIG_DT_INST_INIT_REG(inst, NULL, \
+			DT_INST_REG_ADDR_BY_NAME(inst, reg_base) +	\
+				SDHC_CDNS_SRS_OFFSET,			\
+			DT_INST_REG_SIZE_BY_NAME(inst, reg_base) -	\
+				SDHC_CDNS_SRS_OFFSET),			\
+		.hrs_addr = DT_INST_REG_ADDR_BY_NAME(inst, reg_base),	\
+		.combophy = DT_INST_REG_ADDR_BY_NAME(inst, combo_phy) &	\
+				COMBOPHY_ADDR_MASK,			\
 		SDHC_CDNS_CLOCK_RATE_INIT(inst)				\
 		IF_ENABLED(DT_INST_NODE_HAS_PROP(inst, resets),		\
 			(SDHC_CDNS_RESET_SPEC_INIT(inst)))	\
-		.power_delay_ms = DT_INST_PROP(inst, power_delay_ms),	\
 	};								\
 	static struct sdhc_cdns_data sdhc_cdns_data_##inst = {		\
-		.params = {						\
-			.bus_width = SDHC_BUS_WIDTH1BIT,		\
-			.desc_base = (uintptr_t) &cdns_desc,		\
-			.desc_size = SDHC_CDNS_DESC_SIZE,		\
-			.flags = 0,					\
-		},							\
-		.info = {						\
-			.cdn_sdmmc_dev_type = SD_DS,			\
-			.ocr_voltage = OCR_3_3_3_4 | OCR_3_2_3_3,	\
+		.host = {						\
+			.adma2_table = sdhc_cdns_adma2_table_##inst,	\
+			.adma2_table_size =				\
+				sizeof(sdhc_cdns_adma2_table_##inst),	\
+			/* The binding has no interrupt */		\
+			.polling = true,				\
 		},							\
 	};								\
 	DEVICE_DT_INST_DEFINE(inst,					\
