@@ -3,8 +3,8 @@
 
 config INTEL_EMMC_HOST
 	bool "EMMC driver"
+	select SDHC_STANDARD_CORE
 	select SDHC_SUPPORTS_NATIVE_MODE
-	select EVENTS
 	select PCIE if $(dt_compat_on_bus,$(DT_COMPAT_INTEL_EMMC_HOST),pcie)
 	select DYNAMIC_INTERRUPTS if $(dt_compat_on_bus,$(DT_COMPAT_INTEL_EMMC_HOST),pcie)
 	default y
@@ -19,42 +19,31 @@ config INTEL_EMMC_HOST_INTR
 	bool "EMMC host controller interrupt mode"
 	default y
 	help
-	  EMMC host controller interrupt mode support.
+	  EMMC host controller interrupt mode support. The interrupt status
+	  is polled when this option is disabled.
 
 config INTEL_EMMC_HOST_DMA
 	bool "EMMC host controller DMA mode"
 	select DCACHE
 	help
-	  EMMC host controller DMA mode support.
-
-config INTEL_EMMC_HOST_ADMA
-	bool "EMMC host controller ADMA mode"
-	depends on INTEL_EMMC_HOST_DMA
-	help
-	  EMMC host controller ADMA mode support.
+	  EMMC host controller DMA mode support. Data is transferred with
+	  ADMA2 when the controller supports it and the buffer is suitably
+	  aligned, and through the Buffer Data Port otherwise.
 
 config INTEL_EMMC_HOST_ADMA_DESC_SIZE
 	int "EMMC host controller ADMA Descriptor size"
-	depends on INTEL_EMMC_HOST_ADMA
+	depends on INTEL_EMMC_HOST_DMA
 	default 32
 	help
-	  EMMC host controller ADMA Descriptor size.
-
-config INTEL_EMMC_HOST_AUTO_STOP
-	bool "auto stop command mode"
-	default y
-	help
-	  Auto stop command mode support.
-
-config INTEL_EMMC_HOST_BLOCK_GAP
-	bool "Block gap mode"
-	depends on INTEL_EMMC_HOST_DMA
-	help
-	  Block gap mode support.
+	  Number of lines of the ADMA2 descriptor table. One line describes
+	  up to 64 KiB of data. Transfers that need more lines use the Buffer
+	  Data Port.
 
 config INTEL_EMMC_HOST_TUNING
 	bool "Host tuning"
 	help
-	  Host tuning support.
+	  Host tuning support. The sampling clock is tuned with the tuning
+	  command of the card when the SD subsystem requests it. Tuning
+	  requests are ignored when this option is disabled.
 
 endif
