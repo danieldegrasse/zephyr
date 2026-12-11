@@ -8,7 +8,7 @@ description: |
 
 compatible: "silabs,burtc-counter"
 
-include: base.yaml
+include: [base.yaml, clock-device.yaml]
 
 properties:
   reg:

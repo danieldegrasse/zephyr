@@ -1,8 +1,12 @@
+common:
+  tags:
+    - drivers
+    - clock_management
+  integration_platforms:
+    - native_sim
+  filter: dt_compat_enabled("vnd,emul-clock-consumer")
 tests:
-  drivers.clock_management.api:
-    tags:
-      - drivers
-      - clock_management
-    integration_platforms:
-      - native_sim
-    filter: dt_compat_enabled("vnd,emul-clock-consumer")
+  drivers.clock_management.api: {}
+  drivers.clock_management.api.log:
+    extra_configs:
+      - CONFIG_LOG=y

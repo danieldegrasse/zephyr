@@ -13,6 +13,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/retained_mem.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
@@ -29,8 +30,13 @@ struct silabs_buram_data {
 struct silabs_buram_config {
 	uint8_t *address;
 	size_t size;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 };
 
 static inline void silabs_buram_lock_take(const struct device *dev)
@@ -66,12 +72,23 @@ static int silabs_buram_init(const struct device *dev)
 	k_mutex_init(&data->lock);
 #endif
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	if (config->clock_data->num_outputs == 0U) {
+		/* BURAM is automatically clocked */
+		return 0;
+	}
+#else
 	if (!config->clock_dev) {
 		/* BURAM is automatically clocked */
 		return 0;
 	}
+#endif
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
@@ -133,17 +150,29 @@ static DEVICE_API(retained_mem, silabs_buram_api) = {
 	.clear = silabs_buram_clear,
 };
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define BURAM_CLK_DEFINE(inst) CLOCK_MANAGEMENT_DT_INST_DEFINE(inst)
+#define BURAM_CLK_INIT(inst)                                                                       \
+	.clock_data = CLOCK_MANAGEMENT_DT_INST_GET(inst),                                          \
+	.clock_output = CLOCK_MANAGEMENT_DT_INST_GET_OUTPUT(inst),
+#else
+#define BURAM_CLK_DEFINE(inst)
+#define BURAM_CLK_INIT(inst)                                                                       \
+	.clock_dev = COND_CODE_1(DT_INST_CLOCKS_HAS_IDX(inst, 0),                                  \
+				 (DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst))),                       \
+				 (NULL)),                                                          \
+	.clock_cfg = COND_CODE_1(DT_INST_CLOCKS_HAS_IDX(inst, 0),                                  \
+				 (SILABS_DT_INST_CLOCK_CFG(inst)),                                 \
+				 ({0})),
+#endif
+
 #define SILABS_BURAM_DEVICE(inst)                                                                  \
+	BURAM_CLK_DEFINE(inst)                                                                     \
 	static struct silabs_buram_data silabs_buram_data_##inst;                                  \
 	static const struct silabs_buram_config silabs_buram_config_##inst = {                     \
 		.address = (uint8_t *)DT_INST_REG_ADDR(inst),                                      \
 		.size = DT_INST_REG_SIZE(inst),                                                    \
-		.clock_dev = COND_CODE_1(DT_INST_CLOCKS_HAS_IDX(inst, 0),                          \
-					 (DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst))),               \
-					 (NULL)),                                                  \
-		.clock_cfg = COND_CODE_1(DT_INST_CLOCKS_HAS_IDX(inst, 0),                          \
-					 (SILABS_DT_INST_CLOCK_CFG(inst)),                         \
-					 ({0})),                                                   \
+		BURAM_CLK_INIT(inst)                                                               \
 	};                                                                                         \
 	DEVICE_DT_INST_DEFINE(inst, &silabs_buram_init, NULL, &silabs_buram_data_##inst,           \
 			      &silabs_buram_config_##inst, POST_KERNEL,                            \

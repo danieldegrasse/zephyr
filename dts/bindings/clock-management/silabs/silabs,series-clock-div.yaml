@@ -1,0 +1,31 @@
+# Copyright (c) 2026 Silicon Laboratories Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Clock prescaler of the Clock Management Unit (CMU) on Silicon Labs Series 2
+  and Series 3 devices.
+
+  The node is a child of the node of the CMU register that holds the prescaler
+  field. It accepts one specifier, the divider.
+
+compatible: "silabs,series-clock-div"
+
+include: [clock-node.yaml]
+
+properties:
+  reg:
+    required: true
+    description: |
+      Position of the lowest bit of the prescaler field in the register of the
+      parent node, and width of the field in bits.
+
+  input:
+    type: phandle
+    required: true
+    description: Clock node that is the input of the prescaler.
+
+  "#clock-cells":
+    const: 1
+
+clock-cells:
+  - div

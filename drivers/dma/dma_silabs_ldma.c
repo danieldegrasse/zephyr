@@ -10,6 +10,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/dma/dma_silabs_ldma.h>
 #include <zephyr/logging/log.h>
@@ -41,9 +42,15 @@ struct dma_silabs_config {
 	struct sl_dma_handle *handle;
 	LDMA_TypeDef *ldma;
 	void (*config)(const struct device *dev);
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+	clock_output_t clock_output_xbar;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
 	const struct silabs_clock_control_cmu_config clock_cfg_xbar;
+#endif
 };
 
 struct dma_silabs_data {
@@ -554,15 +561,22 @@ static int dma_silabs_init(const struct device *dev)
 	const struct dma_silabs_config *config = dev->config;
 	int err;
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
 
+#ifndef CONFIG_CLOCK_MANAGEMENT
+	/* With clock management, the default state turns on both clocks */
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg_xbar);
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
+#endif
 
 	config->config(dev);
 
@@ -656,7 +670,22 @@ int silabs_ldma_append_block(const struct device *dev, uint32_t channel, struct 
 
 #define CONFIGURE_ALL_IRQS(inst, n) LISTIFY(n, SILABS_DMA_IRQ_CONNECT, (), inst)
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define LDMA_CLK_DEFINE(inst) CLOCK_MANAGEMENT_DT_INST_DEFINE(inst)
+#define LDMA_CLK_INIT(inst)                                                                        \
+	.clock_data = CLOCK_MANAGEMENT_DT_INST_GET(inst),                                          \
+	.clock_output = CLOCK_MANAGEMENT_DT_INST_GET_OUTPUT_BY_NAME(inst, ldma),                   \
+	.clock_output_xbar = CLOCK_MANAGEMENT_DT_INST_GET_OUTPUT_BY_NAME(inst, xbar),
+#else
+#define LDMA_CLK_DEFINE(inst)
+#define LDMA_CLK_INIT(inst)                                                                        \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),                                     \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(inst),                                               \
+	.clock_cfg_xbar = SILABS_DT_INST_CLOCK_CFG_BY_NAME(inst, xbar),
+#endif
+
 #define DMA_SILABS_LDMA_INIT(inst)                                                                 \
+	LDMA_CLK_DEFINE(inst)                                                                      \
 	static const uint32_t ldma_bus_clock_##inst = DT_INST_CLOCKS_CELL(inst, enable);           \
 	static const sl_peripheral_dma_val_t ldma_peripheral_##inst = {                            \
 		.base = DT_INST_REG_ADDR(inst),                                                    \
@@ -689,9 +718,7 @@ int silabs_ldma_append_block(const struct device *dev, uint32_t channel, struct 
 		.handle = &ldma_handle_##inst,                                                     \
 		.ldma = (LDMA_TypeDef *)DT_INST_REG_ADDR(inst),                                    \
 		.config = silabs_dma_configure_##inst,                                             \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),                             \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(inst),                                       \
-		.clock_cfg_xbar = SILABS_DT_INST_CLOCK_CFG_BY_NAME(inst, xbar),                    \
+		LDMA_CLK_INIT(inst)                                                                \
 	};                                                                                         \
                                                                                                    \
 	static ATOMIC_DEFINE(dma_channels_atomic_##inst, DT_INST_PROP(inst, dma_channels));        \

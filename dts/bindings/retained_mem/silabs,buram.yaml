@@ -10,7 +10,7 @@ description: |
 
 compatible: "silabs,buram"
 
-include: base.yaml
+include: [base.yaml, clock-device.yaml]
 
 properties:
   "#address-cells":

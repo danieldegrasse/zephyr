@@ -1,0 +1,36 @@
+# Copyright (c) 2026 Silicon Laboratories Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Clock multiplexer of the Clock Management Unit (CMU) on Silicon Labs Series 2
+  and Series 3 devices.
+
+  The node is a child of the node of the CMU register that holds the select
+  field. It accepts one specifier, the index of the selected source in the
+  "input-sources" property. The index is equal to the value of the select
+  field in the register.
+
+compatible: "silabs,series-clock-mux"
+
+include: [clock-node.yaml]
+
+properties:
+  reg:
+    required: true
+    description: |
+      Position of the lowest bit of the select field in the register of the
+      parent node, and width of the field in bits.
+
+  input-sources:
+    type: phandles
+    required: true
+    description: |
+      Clock nodes that the multiplexer can select, in the order of the values
+      of the select field. A source that is disabled in devicetree cannot be
+      selected.
+
+  "#clock-cells":
+    const: 1
+
+clock-cells:
+  - mux

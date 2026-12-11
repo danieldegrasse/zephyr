@@ -16,6 +16,7 @@
 #include <zephyr/drivers/regulator.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 
 #include <sl_hal_timer.h>
 
@@ -25,8 +26,13 @@ LOG_MODULE_REGISTER(silabs_timer_counter, CONFIG_COUNTER_LOG_LEVEL);
 
 struct counter_silabs_timer_config {
 	struct counter_config_info info;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	uint16_t clock_div;
 	void (*irq_config_func)(void);
 	TIMER_TypeDef *timer; /* Reference pointer to counter device */
@@ -35,6 +41,9 @@ struct counter_silabs_timer_config {
 struct counter_silabs_timer_data {
 	struct counter_top_cfg top;
 	struct counter_alarm_cfg *alarms;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	uint32_t clock_rate;
+#endif
 };
 
 /* Helper func */
@@ -228,13 +237,19 @@ static uint32_t counter_silabs_timer_get_pending_int(const struct device *dev)
 static uint32_t counter_silabs_timer_get_freq(const struct device *dev)
 {
 	const struct counter_silabs_timer_config *config = dev->config;
-	const struct device *clock_dev = config->clock_dev;
 	uint32_t freq_hz = 0;
 
-	if (clock_control_get_rate(clock_dev,
-		(clock_control_subsys_t)(uintptr_t)&config->clock_cfg, &freq_hz)) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct counter_silabs_timer_data *data = dev->data;
+
+	/* This function can run in an interrupt handler, where the rate cannot be read */
+	freq_hz = data->clock_rate;
+#else
+	if (clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
+				   &freq_hz)) {
 		return 0;
 	}
+#endif
 
 	return freq_hz / config->clock_div;
 }
@@ -290,11 +305,24 @@ static int counter_silabs_timer_init(const struct device *dev)
 	int err;
 
 	/* Clock setting */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev,
 		(clock_control_subsys_t)(uintptr_t)&config->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
+
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	/* Read the rate here: counter_get_frequency() can be called in an interrupt handler */
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err < 0) {
+		return err;
+	}
+	((struct counter_silabs_timer_data *)dev->data)->clock_rate = (uint32_t)err;
+#endif
 
 	/* Init counter */
 	sl_hal_timer_init_t init = SL_HAL_TIMER_INIT_DEFAULT;
@@ -320,7 +348,20 @@ static int counter_silabs_timer_init(const struct device *dev)
 	return 0;
 }
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define TIMER_COUNTER_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_INST_PARENT(idx))
+#define TIMER_COUNTER_CLK_INIT(idx)                                                                \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_INST_PARENT(idx)),                                \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_INST_PARENT(idx)),
+#else
+#define TIMER_COUNTER_CLK_DEFINE(idx)
+#define TIMER_COUNTER_CLK_INIT(idx)                                                                \
+	.clock_dev = DEVICE_DT_GET(DT_CLOCKS_CTLR(DT_PARENT(DT_DRV_INST(idx)))),                   \
+	.clock_cfg = SILABS_DT_CLOCK_CFG(DT_INST_PARENT(idx)),
+#endif
+
 #define COUNTER_SILABS_TIMER_DEVICE_INIT(idx)                                                     \
+	TIMER_COUNTER_CLK_DEFINE(idx)                                                              \
 	                                                                                          \
 	static void counter_silabs_timer_irq_config_##idx(void)                                   \
 	{                                                                                         \
@@ -338,8 +379,7 @@ static int counter_silabs_timer_init(const struct device *dev)
 			.flags = COUNTER_CONFIG_INFO_COUNT_UP,                                    \
 			.channels = DT_PROP(DT_INST_PARENT(idx), channels),                       \
 		},                                                                                \
-		.clock_dev = DEVICE_DT_GET(DT_CLOCKS_CTLR(DT_PARENT(DT_DRV_INST(idx)))),          \
-		.clock_cfg = SILABS_DT_CLOCK_CFG(DT_INST_PARENT(idx)),                            \
+		TIMER_COUNTER_CLK_INIT(idx)                                                        \
 		.clock_div = DT_PROP(DT_INST_PARENT(idx), clock_div),                             \
 		.irq_config_func = counter_silabs_timer_irq_config_##idx,                         \
 		.timer = (TIMER_TypeDef *)DT_REG_ADDR(DT_INST_PARENT(idx)),                       \

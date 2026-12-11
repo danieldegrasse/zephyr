@@ -39,7 +39,11 @@ extern "C" {
 struct clock_management_shared_api {
 	/** Configure a clock with device specific data */
 	int (*configure)(const struct clk *clk_hw, const void *data);
-	/** Turn a clock on or off */
+	/**
+	 * Turn a clock on or off. Called for the clock above a clock output,
+	 * with a spinlock held and also from interrupt handlers: must not
+	 * sleep and must not log.
+	 */
 	int (*on_off)(const struct clk *clk_hw, bool on);
 };
 
@@ -195,6 +199,10 @@ static inline int clock_configure(const struct clk *clk_hw, const void *data)
  * Turns a clock on or off. This may be used to gate a clock, or to power it
  * down. The specific behavior is implementation defined, and may vary by clock
  * driver.
+ *
+ * The clock management subsystem calls this function for the clock above a
+ * clock output, with a spinlock held and also from interrupt handlers. The
+ * implementation must not sleep and must not log.
  * @param clk_hw clock device to turn on or off
  * @param on true to turn the clock on, false to turn it off
  * @return -ENOSYS if clock does not implement on_off API
@@ -212,11 +220,6 @@ static inline int clock_onoff(const struct clk *clk_hw, bool on)
 		return -ENOSYS;
 	}
 	ret = api->on_off(clk_hw, on);
-#ifdef CONFIG_CLOCK_MANAGEMENT_CLK_NAME
-	LOG_MODULE_DECLARE(clock_management, CONFIG_CLOCK_MANAGEMENT_LOG_LEVEL);
-
-	LOG_DBG("Clock %s %s", clk_hw->clk_name, on ? "enabled" : "disabled");
-#endif
 	return ret;
 }
 

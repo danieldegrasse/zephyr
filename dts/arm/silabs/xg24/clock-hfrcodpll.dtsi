@@ -8,12 +8,12 @@
 	clock-frequency = <DT_FREQ_M(78)>;
 };
 
-&em01grpaclk {
-	clocks = <&hfrcodpll>;
+&em01grpaclk_default {
+	clocks = <&em01grpaclk CLOCK_SEL_EM01GRPACLK_HFRCODPLL>;
 };
 
-&em01grpcclk {
-	clocks = <&hfrcodpll>;
+&em01grpcclk_default {
+	clocks = <&em01grpcclk CLOCK_SEL_EM01GRPCCLK_HFRCODPLL>;
 };
 
 &hfrcodpll {
@@ -34,6 +34,6 @@
 	swo-ref-frequency = <DT_FREQ_M(78)>;
 };
 
-&sysclk {
-	clocks = <&hfrcodpll>;
+&sysclk_default {
+	clocks = <&sysclk_ctrl CLOCK_SEL_SYSCLK_HFRCODPLL 1 2>;
 };

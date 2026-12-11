@@ -79,6 +79,7 @@ compatible: "silabs,acmp"
 include:
   - base.yaml
   - pinctrl-device.yaml
+  - clock-device.yaml
 
 properties:
   bias:

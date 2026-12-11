@@ -12,7 +12,7 @@ description: |
 
 compatible: "silabs,gpcrc"
 
-include: [base.yaml]
+include: [base.yaml, clock-device.yaml]
 
 properties:
   reg:

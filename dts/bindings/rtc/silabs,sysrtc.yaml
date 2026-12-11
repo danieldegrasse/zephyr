@@ -11,7 +11,7 @@ description: |
 
 compatible: "silabs,sysrtc"
 
-include: rtc.yaml
+include: [rtc.yaml, clock-device.yaml]
 
 properties:
   reg:

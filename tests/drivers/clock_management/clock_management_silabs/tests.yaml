@@ -1,0 +1,11 @@
+common:
+  tags:
+    - drivers
+    - clock_management
+  filter: dt_compat_enabled("silabs,series-sysclk")
+  harness: ztest
+tests:
+  drivers.clock_management.silabs: {}
+  drivers.clock_management.silabs.runtime:
+    extra_configs:
+      - CONFIG_CLOCK_MANAGEMENT_RUNTIME=y

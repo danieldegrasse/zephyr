@@ -6,7 +6,7 @@ description: |
 
 compatible: "silabs,usart-spi"
 
-include: [spi-controller.yaml, pinctrl-device.yaml]
+include: [spi-controller.yaml, pinctrl-device.yaml, clock-device.yaml]
 
 properties:
   reg:

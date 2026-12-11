@@ -700,37 +700,45 @@ static inline int clock_management_set_callback(const struct clock_management_da
 /**
  * @brief Disable unused clocks within the system
  *
- * Disable unused clocks within the system. This API will gate all clocks in
- * the system with a usage count of zero, when CONFIG_CLOCK_MANAGEMENT_RUNTIME
- * is enabled.
+ * Disable unused clock outputs within the system. This API will turn off the
+ * gate of each clock output that no consumer has turned on, when
+ * CONFIG_CLOCK_MANAGEMENT_RUNTIME is enabled. The clocks above these gates are
+ * not changed.
  */
 void clock_management_disable_unused(void);
 
 /**
- * @brief Enable a clock output and its sources
+ * @brief Enable a clock output
  *
- * Turns a clock output and its sources on. This function will
- * unconditionally enable the clock and its sources.
+ * Turns on the gate of a clock output, which is the clock that the output is
+ * a child of. The clocks above the gate are not changed, they are configured
+ * by clock states. If other clocks take the parent clock of the output as
+ * their input, it is not a gate of this output and this function does nothing.
+ *
+ * This function does not sleep. It can be called from an interrupt handler
+ * and with a spinlock held.
  * @param data Clock management data structure for the device
  * @param clk clock output to turn on
- * @return -ENOSYS if clock does not implement on_off API
+ * @return -EINVAL if parameters are invalid
  * @return -EIO if clock could not be turned on
- * @return -EBUSY if clock cannot be modified at this time
  * @return negative errno for other error turning clock on or off
  * @return 0 on success
  */
 int clock_management_on(const struct clock_management_data *data, clock_output_t clk);
 
 /**
- * @brief Disable a clock output and its sources
+ * @brief Disable a clock output
  *
- * Turns a clock output and its sources off. This function will
- * unconditionally disable the output and its sources.
+ * Turns off the gate of a clock output, see clock_management_on(). When
+ * CONFIG_CLOCK_MANAGEMENT_RUNTIME is set, the gate is turned off when the last
+ * consumer that turned it on calls this function.
+ *
+ * This function does not sleep. It can be called from an interrupt handler
+ * and with a spinlock held.
  * @param data Clock management data structure for the device
  * @param clk clock output to turn off
- * @return -ENOSYS if clock does not implement on_off API
+ * @return -EINVAL if parameters are invalid
  * @return -EIO if clock could not be turned off
- * @return -EBUSY if clock cannot be modified at this time
  * @return negative errno for other error turning clock on or off
  * @return 0 on success
  */

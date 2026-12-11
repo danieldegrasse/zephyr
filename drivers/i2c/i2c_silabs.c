@@ -13,6 +13,7 @@
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/pm/device.h>
 #include <zephyr/pm/device_runtime.h>
 #include <zephyr/pm/policy.h>
@@ -36,8 +37,13 @@ struct i2c_silabs_dev_config {
 	sl_peripheral_t peripheral;            /* I2C peripheral structure */
 	uint32_t bitrate;                      /* I2C bitrate (clock frequency) */
 	void (*irq_config_func)(void);         /* IRQ configuration function */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data; /* Clock management data */
+	clock_output_t clock_output;                    /* Clock output of the I2C instance */
+#else
 	const struct device *clock;            /* Clock device */
 	const struct silabs_clock_control_cmu_config clock_cfg; /* Clock control subsystem */
+#endif
 	uint8_t *concat_buf;                                    /* Buffer used to merge messages */
 	uint32_t concat_buf_size;                               /* Size of concatenation buffer */
 };
@@ -513,7 +519,12 @@ static int i2c_silabs_pm_action(const struct device *dev, enum pm_device_action 
 	case PM_DEVICE_ACTION_RESUME:
 
 		/* Enable clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		ret = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 		ret = clock_control_on(config->clock, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (ret < 0 && ret != -EALREADY) {
 			return ret;
 		}
@@ -535,7 +546,12 @@ static int i2c_silabs_pm_action(const struct device *dev, enum pm_device_action 
 		}
 
 		/* Disable clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		ret = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_SLEEP);
+#else
 		ret = clock_control_off(config->clock, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (ret < 0) {
 			return ret;
 		}
@@ -559,7 +575,11 @@ static int i2c_silabs_dev_init(const struct device *dev)
 	int ret;
 
 	/* Enable clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	ret = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	ret = clock_control_on(config->clock, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (ret < 0 && ret != -EALREADY) {
 		return ret;
 	}
@@ -654,7 +674,20 @@ static DEVICE_API(i2c, i2c_silabs_dev_driver_api) = {
 #endif /* CONFIG_I2C_CALLBACK */
 };
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define I2C_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(idx))
+#define I2C_CLK_INIT(idx)                                                                          \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(idx)),                                   \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(idx)),
+#else
+#define I2C_CLK_DEFINE(idx)
+#define I2C_CLK_INIT(idx)                                                                          \
+	.clock = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                          \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),
+#endif
+
 #define I2C_INIT(idx)                                                                              \
+	I2C_CLK_DEFINE(idx)                                                                        \
 	PINCTRL_DT_INST_DEFINE(idx);                                                               \
                                                                                                    \
 	static void i2c_silabs_irq_config_##idx(void)                                              \
@@ -679,8 +712,7 @@ static DEVICE_API(i2c, i2c_silabs_dev_driver_api) = {
 		.peripheral = &i2c_peripheral_val_##idx,                                           \
 		.bitrate = DT_INST_PROP(idx, clock_frequency),                                     \
 		.irq_config_func = i2c_silabs_irq_config_##idx,                                    \
-		.clock = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                  \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),                                        \
+		I2C_CLK_INIT(idx)                                                                  \
 		.concat_buf = i2c_concat_buf_##idx,                                                \
 		.concat_buf_size = DT_INST_PROP(idx, zephyr_concat_buf_size),                      \
 	};                                                                                         \

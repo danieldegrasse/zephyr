@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/irq.h>
@@ -65,8 +66,13 @@ struct eusart_dma_channel {
 struct eusart_config {
 	EUSART_TypeDef *eusart;
 	const struct pinctrl_dev_config *pcfg;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	void (*irq_config_func)(const struct device *dev);
 };
 
@@ -1238,8 +1244,16 @@ static int eusart_configure(const struct device *dev, const struct uart_config *
 		return -EINVAL;
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err >= 0) {
+		clock_rate = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
 				     &clock_rate);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -1288,13 +1302,25 @@ static int eusart_init(const struct device *dev)
 
 	/* The peripheral and gpio clock are already enabled from soc and gpio driver */
 	/* Enable EUSART clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err >= 0) {
+		clock_rate = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
 				     &clock_rate);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -1329,8 +1355,13 @@ static int eusart_pm_action(const struct device *dev, enum pm_device_action acti
 	int err;
 
 	if (action == PM_DEVICE_ACTION_RESUME) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 		err = clock_control_on(config->clock_dev,
 				       (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0 && err != -EALREADY) {
 			return err;
 		}
@@ -1359,8 +1390,13 @@ static int eusart_pm_action(const struct device *dev, enum pm_device_action acti
 		sl_hal_eusart_disable(config->eusart);
 		sl_hal_eusart_wait_ready(config->eusart);
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_SLEEP);
+#else
 		err = clock_control_off(config->clock_dev,
 					(clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0) {
 			return err;
 		}
@@ -1469,7 +1505,20 @@ static DEVICE_API(uart, eusart_driver_api) = {
 		irq_enable(DT_INST_IRQ_BY_NAME(idx, tx, irq));                                     \
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define EUSART_UART_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(idx))
+#define EUSART_UART_CLK_INIT(idx)                                                                  \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(idx)),                                   \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(idx)),
+#else
+#define EUSART_UART_CLK_DEFINE(idx)
+#define EUSART_UART_CLK_INIT(idx)                                                                  \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                      \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),
+#endif
+
 #define SILABS_EUSART_INIT(idx)                                                                    \
+	EUSART_UART_CLK_DEFINE(idx)                                                                \
 	SILABS_EUSART_IRQ_HANDLER(idx);                                                            \
 	SILABS_EUSART_PM_NOTIFIER_DEFINE(idx)                                                      \
 	PINCTRL_DT_INST_DEFINE(idx);                                                               \
@@ -1478,8 +1527,7 @@ static DEVICE_API(uart, eusart_driver_api) = {
 	static const struct eusart_config eusart_cfg_##idx = {                                     \
 		.eusart = (EUSART_TypeDef *)DT_INST_REG_ADDR(idx),                                 \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(idx),                                       \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                              \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),                                        \
+		EUSART_UART_CLK_INIT(idx)                                                          \
 		SILABS_EUSART_IRQ_HANDLER_FUNC(idx)                                                \
 	};                                                                                         \
                                                                                                    \

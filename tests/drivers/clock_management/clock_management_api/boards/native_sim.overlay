@@ -61,10 +61,42 @@
 			input = <&emul_source2>;
 		};
 
-		test_emul_onoff_gate: test-emul-onoff-gate {
+		/* Gate with a gate below it: a producer, not the gate of an output */
+		test_emul_onoff_parent_gate: test-emul-onoff-parent-gate {
 			compatible = "vnd,emul-clock-gateable";
 			#clock-cells = <0>;
 			input = <&test_emul_onoff_source>;
+		};
+
+		/* Gate with an output and a clock below it: shared, not gated by on and off */
+		test_emul_onoff_shared_gate: test-emul-onoff-shared-gate {
+			compatible = "vnd,emul-clock-gateable";
+			#clock-cells = <0>;
+			input = <&test_emul_onoff_source>;
+
+			emul_dev4_out: emul-dev4-out {
+				compatible = "clock-output";
+				#clock-cells = <0>;
+			};
+		};
+
+		test_emul_onoff_shared_div: test-emul-onoff-shared-div {
+			compatible = "vnd,emul-clock-div";
+			max-div = <4>;
+			#clock-cells = <1>;
+			input = <&test_emul_onoff_shared_gate>;
+
+			emul_dev5_out: emul-dev5-out {
+				compatible = "clock-output";
+				#clock-cells = <0>;
+			};
+		};
+
+		/* Gate of the output of dev3 */
+		test_emul_onoff_gate: test-emul-onoff-gate {
+			compatible = "vnd,emul-clock-gateable";
+			#clock-cells = <0>;
+			input = <&test_emul_onoff_parent_gate>;
 
 			emul_dev3_out: emul-dev3-out {
 				compatible = "clock-output";
@@ -204,6 +236,31 @@
 		emul_dev3: emul-dev3 {
 			compatible = "vnd,emul-clock-consumer";
 			clock-outputs = <&emul_dev3_out>;
+			clock-output-names = "default";
+			/* Below properties aren't used on this node */
+			default-freq = <0>;
+			shared-freq = <0>;
+			ranked-freq = <0>;
+			freq-req-1 = <0>;
+			req-freq-1 = <0>;
+		};
+
+		/* Consumer of the clock below the shared gate */
+		emul_dev5: emul-dev5 {
+			compatible = "vnd,emul-clock-consumer";
+			clock-outputs = <&emul_dev5_out>;
+			clock-output-names = "default";
+			/* Below properties aren't used on this node */
+			default-freq = <0>;
+			shared-freq = <0>;
+			ranked-freq = <0>;
+			freq-req-1 = <0>;
+			req-freq-1 = <0>;
+		};
+
+		emul_dev4: emul-dev4 {
+			compatible = "vnd,emul-clock-consumer";
+			clock-outputs = <&emul_dev4_out>;
 			clock-output-names = "default";
 			/* Below properties aren't used on this node */
 			default-freq = <0>;

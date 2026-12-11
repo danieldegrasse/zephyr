@@ -21,6 +21,67 @@
 
 #define SL_CLOCK_MANAGER_INVALID 0xFF
 
+#if DT_NODE_EXISTS(DT_NODELABEL(sysclk_default))
+
+/*
+ * Devicetree with clock domains. The default state of each domain holds the
+ * configuration that the clock manager applies at boot. The specifier of a
+ * multiplexer is the value of its select field, and the specifier of a
+ * prescaler is its divider. A branch that one peripheral uses has its
+ * multiplexer as the first clock of the default state of that peripheral.
+ */
+#define SILABS_CLOCK_DEFAULT(label, idx, cell)                                                     \
+	DT_PHA_BY_IDX(DT_NODELABEL(label##_default), clocks, idx, cell)
+
+#define SL_CLOCK_MANAGER_SYSCLK_SOURCE SILABS_CLOCK_DEFAULT(sysclk, 0, source)
+#define SL_CLOCK_MANAGER_HCLK_DIVIDER                                                              \
+	CONCAT(CMU_SYSCLKCTRL_HCLKPRESC_DIV, SILABS_CLOCK_DEFAULT(sysclk, 0, hclk_div))
+#define SL_CLOCK_MANAGER_PCLK_DIVIDER                                                              \
+	CONCAT(CMU_SYSCLKCTRL_PCLKPRESC_DIV, SILABS_CLOCK_DEFAULT(sysclk, 0, pclk_div))
+
+#if DT_NODE_EXISTS(DT_NODELABEL(traceclk_default))
+#define SL_CLOCK_MANAGER_TRACECLK_SOURCE SILABS_CLOCK_DEFAULT(traceclk, 0, mux)
+#define SL_CLOCK_MANAGER_TRACECLK_DIVIDER                                                          \
+	CONCAT(CMU_TRACECLKCTRL_PRESC_DIV, SILABS_CLOCK_DEFAULT(traceclk, 1, div))
+#endif
+
+#define SL_CLOCK_MANAGER_EM01GRPACLK_SOURCE SILABS_CLOCK_DEFAULT(em01grpaclk, 0, mux)
+#define SL_CLOCK_MANAGER_EM23GRPACLK_SOURCE SILABS_CLOCK_DEFAULT(em23grpaclk, 0, mux)
+#define SL_CLOCK_MANAGER_EM4GRPACLK_SOURCE  SILABS_CLOCK_DEFAULT(em4grpaclk, 0, mux)
+#define SL_CLOCK_MANAGER_WDOG0CLK_SOURCE    SILABS_CLOCK_DEFAULT(wdog0_clock, 0, mux)
+
+#if DT_NODE_EXISTS(DT_NODELABEL(em01grpcclk_default))
+#define SL_CLOCK_MANAGER_EM01GRPCCLK_SOURCE SILABS_CLOCK_DEFAULT(em01grpcclk, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(adc0_clock_default))
+#define SL_CLOCK_MANAGER_IADCCLK_SOURCE SILABS_CLOCK_DEFAULT(adc0_clock, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(sysrtc0_clock_default))
+#define SL_CLOCK_MANAGER_SYSRTCCLK_SOURCE SILABS_CLOCK_DEFAULT(sysrtc0_clock, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(wdog1_clock_default))
+#define SL_CLOCK_MANAGER_WDOG1CLK_SOURCE SILABS_CLOCK_DEFAULT(wdog1_clock, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(pcnt0clk_default))
+#define SL_CLOCK_MANAGER_PCNT0CLK_SOURCE SILABS_CLOCK_DEFAULT(pcnt0clk, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(eusart0_clock_default))
+#define SL_CLOCK_MANAGER_EUSART0CLK_SOURCE SILABS_CLOCK_DEFAULT(eusart0_clock, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(vdac0_clock_default))
+#define SL_CLOCK_MANAGER_VDAC0CLK_SOURCE SILABS_CLOCK_DEFAULT(vdac0_clock, 0, mux)
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(vdac1_clock_default))
+#define SL_CLOCK_MANAGER_VDAC1CLK_SOURCE SILABS_CLOCK_DEFAULT(vdac1_clock, 0, mux)
+#endif
+
+/* SysTick is clocked from HCLK */
+#define SL_CLOCK_MANAGER_SYSTICKCLK_SOURCE 0
+
+#define SL_CLOCK_MANAGER_QSPICLK_ADVANCED_CONFIG_EN 0
+
+#else /* DT_NODE_EXISTS(DT_NODELABEL(sysclk_default)) */
+
 /* SYSCLK */
 #define SL_CLOCK_MANAGER_SYSCLK_SOURCE                                                             \
 	(DT_SAME_NODE(DT_CLOCKS_CTLR(DT_NODELABEL(sysclk)), DT_NODELABEL(fsrco))                   \
@@ -512,5 +573,7 @@
 #endif
 #endif /* DT_NUM_CLOCKS(vdac1clk) */
 #endif /* DT_NODE_EXISTS(vdac1clk) */
+
+#endif /* DT_NODE_EXISTS(DT_NODELABEL(sysclk_default)) */
 
 #endif /* SL_CLOCK_MANAGER_TREE_CONFIG_H */

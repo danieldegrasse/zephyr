@@ -8,6 +8,7 @@
 #include <zephyr/drivers/dac.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/irq.h>
 #include <sl_hal_vdac.h>
@@ -24,8 +25,13 @@ LOG_MODULE_REGISTER(silabs_vdac, CONFIG_DAC_LOG_LEVEL);
 struct vdac_config {
 	VDAC_TypeDef *base;
 	const struct pinctrl_dev_config *pincfg;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	sl_hal_vdac_vref_t reference;
 	sl_hal_vdac_refresh_t refresh;
 	uint32_t warmup_time;
@@ -47,16 +53,28 @@ static int vdac_init(const struct device *dev)
 	}
 
 	/* Enable VDAC Clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev,
 			       (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0) {
 		LOG_ERR("failed to enable clocks via clock_control");
 		return err;
 	}
 
 	/* Calculate clock prescaler */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err >= 0) {
+		freq = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(config->clock_dev,
 				     (clock_control_subsys_t)&config->clock_cfg, &freq);
+#endif
 	if (err < 0) {
 		LOG_ERR("failed to get clock rate via clock_control");
 		return err;
@@ -142,15 +160,27 @@ static DEVICE_API(dac, vdac_api) = {
 		.trigger_mode = SL_HAL_VDAC_TRIGGER_MODE_SW,			\
 	},
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define VDAC_CLK_DEFINE(inst) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(inst))
+#define VDAC_CLK_INIT(inst)                                                                        \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(inst)),                                  \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(inst)),
+#else
+#define VDAC_CLK_DEFINE(inst)
+#define VDAC_CLK_INIT(inst)                                                                        \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),                                     \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(inst),
+#endif
+
 #define VDAC_DEVICE(inst)							\
+	VDAC_CLK_DEFINE(inst)                                                                      \
 										\
 	PINCTRL_DT_INST_DEFINE(inst);						\
 										\
 	static const struct vdac_config vdac_config_##inst = {			\
 		.base = (VDAC_TypeDef *)DT_INST_REG_ADDR(inst),			\
 		.pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(inst),			\
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),		\
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(inst),			\
+		VDAC_CLK_INIT(inst)                                                                \
 		.reference = DT_INST_ENUM_IDX(inst, voltage_reference),		\
 		.refresh = DT_INST_ENUM_IDX(inst, refresh_period_cycles),	\
 		.warmup_time = DT_INST_PROP(inst, warmup_cycles),		\

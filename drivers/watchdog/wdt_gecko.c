@@ -8,6 +8,7 @@
 #define DT_DRV_COMPAT silabs_gecko_wdog
 
 #include <soc.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/watchdog.h>
 #include <zephyr/irq.h>
 #include <em_wdog.h>
@@ -32,6 +33,10 @@ LOG_MODULE_REGISTER(wdt_gecko, CONFIG_WDT_LOG_LEVEL);
 struct wdt_gecko_cfg {
 	WDOG_TypeDef *base;
 	CMU_Clock_TypeDef clock;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#endif
 	void (*irq_cfg_func)(void);
 };
 
@@ -319,6 +324,15 @@ static int wdt_gecko_init(const struct device *dev)
 	/* Enable ULFRCO (1KHz) oscillator */
 	CMU_OscillatorEnable(cmuOsc_ULFRCO, true, false);
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	/* Enable Watchdog clock. */
+	(void)clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+	/*
+	 * This driver always clocks the watchdog from ULFRCO, also when the
+	 * clock state in devicetree selects another source.
+	 */
+	CMU_ClockSelectSet(config->clock, cmuSelect_ULFRCO);
+#else
 	/* Ensure LE modules are clocked */
 	CMU_ClockEnable(config->clock, true);
 
@@ -326,6 +340,7 @@ static int wdt_gecko_init(const struct device *dev)
 	CMU_ClockSelectSet(config->clock, cmuSelect_ULFRCO);
 	/* Enable Watchdog clock. */
 	CMU_ClockEnable(config->clock, true);
+#endif
 #endif
 
 #ifdef CONFIG_WDT_DISABLE_AT_BOOT
@@ -350,13 +365,25 @@ static DEVICE_API(wdt, wdt_gecko_driver_api) = {
 	.feed = wdt_gecko_feed,
 };
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define GECKO_WDT_CLK_DEFINE(index) CLOCK_MANAGEMENT_DT_INST_DEFINE(index)
+#define GECKO_WDT_CLK_INIT(index)                                                                  \
+	.clock_data = CLOCK_MANAGEMENT_DT_INST_GET(index),                                         \
+	.clock_output = CLOCK_MANAGEMENT_DT_INST_GET_OUTPUT(index),
+#else
+#define GECKO_WDT_CLK_DEFINE(index)
+#define GECKO_WDT_CLK_INIT(index)
+#endif
+
 #define GECKO_WDT_INIT(index)                                                                      \
+	GECKO_WDT_CLK_DEFINE(index)                                                                \
                                                                                                    \
 	static void wdt_gecko_cfg_func_##index(void);                                              \
                                                                                                    \
 	static const struct wdt_gecko_cfg wdt_gecko_cfg_##index = {                                \
 		.base = (WDOG_TypeDef *)DT_INST_REG_ADDR(index),                                   \
 		.clock = CLOCK_ID(DT_INST_PROP(index, peripheral_id)),                             \
+		GECKO_WDT_CLK_INIT(index)                                                          \
 		.irq_cfg_func = wdt_gecko_cfg_func_##index,                                        \
 	};                                                                                         \
 	static struct wdt_gecko_data wdt_gecko_data_##index;                                       \

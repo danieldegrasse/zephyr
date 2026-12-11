@@ -46,6 +46,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/dma/dma_silabs_ldma.h>
 #include <zephyr/drivers/i2s.h>
@@ -161,8 +162,13 @@ struct i2s_silabs_usart_data {
 
 struct i2s_silabs_usart_cfg {
 	USART_TypeDef *base;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	const struct pinctrl_dev_config *pcfg;
 	const struct device *dma_dev;
 	uint32_t dma_txbl_slot;      /* LDMA slot: USARTnTXBL (buffer level, not "left") */
@@ -491,8 +497,16 @@ static int i2s_silabs_usart_validate_config(const struct device *dev,
 		return -EINVAL;
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(pcfg->clock_data, pcfg->clock_output);
+	if (err >= 0) {
+		*ref_hz = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(pcfg->clock_dev,
 				     (clock_control_subsys_t)(uintptr_t)&pcfg->clock_cfg, ref_hz);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -747,7 +761,11 @@ static int i2s_silabs_usart_configure(const struct device *dev, enum i2s_dir dir
 		goto fail_cfg;
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(pcfg->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(pcfg->clock_dev, (clock_control_subsys_t)&pcfg->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		goto fail_cfg;
 	}
@@ -1293,7 +1311,11 @@ static int i2s_silabs_usart_init(const struct device *dev)
 	 * USART register access faults if the peripheral clock is
 	 * still gated (see uart_silabs_init).
 	 */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(cfg->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(cfg->clock_dev, (clock_control_subsys_t)&cfg->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
@@ -1412,13 +1434,25 @@ static DEVICE_API(i2s, i2s_silabs_usart_driver_api) = {
 				       (DT_INST_ENUM_IDX(idx, silabs_mono_tx_slot)),               \
 				       (I2S_SILABS_USART_MONO_TX_SLOT_RIGHT)),
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define USART_I2S_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(idx))
+#define USART_I2S_CLK_INIT(idx)                                                                    \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(idx)),                                   \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(idx)),
+#else
+#define USART_I2S_CLK_DEFINE(idx)
+#define USART_I2S_CLK_INIT(idx)                                                                    \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                      \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),
+#endif
+
 #define I2S_SILABS_USART_DEFINE(idx)                                                               \
+	USART_I2S_CLK_DEFINE(idx)                                                                  \
 	I2S_SILABS_USART_DMA_STORAGE(idx);                                                         \
 	PINCTRL_DT_INST_DEFINE(idx);                                                               \
 	static const struct i2s_silabs_usart_cfg i2s_silabs_usart_cfg_##idx = {                    \
 		.base = (USART_TypeDef *)DT_INST_REG_ADDR(idx),                                    \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                              \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),                                        \
+		USART_I2S_CLK_INIT(idx)                                                            \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(idx),                                       \
 		I2S_SILABS_USART_DMA_INIT(idx) I2S_SILABS_USART_MCLK_INIT(idx)                     \
 			I2S_SILABS_USART_MONO_TX_INIT(idx)};                                       \

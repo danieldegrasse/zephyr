@@ -9,17 +9,20 @@
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/dma.h>
 #include <zephyr/drivers/dma/dma_silabs_ldma.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/pm/device.h>
+#include <zephyr/pm/device_runtime.h>
 
 #include <sl_hal_iadc.h>
 
 LOG_MODULE_REGISTER(iadc, CONFIG_ADC_LOG_LEVEL);
 
 #define ADC_CONTEXT_USES_KERNEL_TIMER
+#define ADC_CONTEXT_ENABLE_ON_COMPLETE
 #include "adc_context.h"
 
 /* Compatibility section for IADC IP version*/
@@ -99,8 +102,13 @@ struct iadc_config {
 	sl_hal_iadc_config_t config;
 	IADC_TypeDef *base;
 	const struct pinctrl_dev_config *pcfg;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	void (*irq_cfg_func)(void);
 };
 
@@ -525,8 +533,15 @@ static int start_read(const struct device *dev, const struct adc_sequence *seque
 
 	data->channels = sequence->channels;
 
+	/* The device is active from here to the completion of the read */
+	res = pm_device_runtime_get(dev);
+	if (res < 0) {
+		return res;
+	}
+
 	res = iadc_set_config(data->dev);
 	if (res < 0) {
+		(void)pm_device_runtime_put(dev);
 		return res;
 	}
 
@@ -605,6 +620,20 @@ static void adc_context_update_buffer_pointer(struct adc_context *ctx, bool repe
 	}
 }
 
+static void adc_context_on_complete(struct adc_context *ctx, int status)
+{
+	struct iadc_data *data = CONTAINER_OF(ctx, struct iadc_data, ctx);
+
+	ARG_UNUSED(status);
+
+	/*
+	 * Release the device that start_read() made active. This runs in the
+	 * interrupt handler of the IADC or of the DMA channel, and the clock
+	 * of the IADC can be off when it returns.
+	 */
+	(void)pm_device_runtime_put(data->dev);
+}
+
 static void iadc_isr(void *arg)
 {
 	const struct device *dev = (const struct device *)arg;
@@ -619,14 +648,17 @@ static void iadc_isr(void *arg)
 
 	if (err != 0U) {
 		/* The DMA callback looks at the error flags as well, so end the sampling
-		 * before clearing them.
+		 * before clearing them. Clear them before the completion, which can
+		 * turn off the clock of the IADC.
 		 */
-		if (iadc_sampling_end(dev)) {
+		bool ended = iadc_sampling_end(dev);
+
+		sl_hal_iadc_clear_interrupts(iadc, flags);
+		if (ended) {
 			LOG_ERR("IADC error, flags=%08x", err);
 			adc_context_complete(&data->ctx, -EIO);
 		}
 
-		sl_hal_iadc_clear_interrupts(iadc, flags);
 		return;
 	}
 
@@ -760,8 +792,12 @@ static int iadc_pm_action(const struct device *dev, enum pm_device_action action
 	int err;
 
 	if (action == PM_DEVICE_ACTION_RESUME) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_on(config->clock_data, config->clock_output);
+#else
 		err = clock_control_on(config->clock_dev,
 				       (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0 && err != -EALREADY) {
 			return err;
 		}
@@ -771,8 +807,12 @@ static int iadc_pm_action(const struct device *dev, enum pm_device_action action
 			return err;
 		}
 	} else if (IS_ENABLED(CONFIG_PM_DEVICE) && (action == PM_DEVICE_ACTION_SUSPEND)) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_off(config->clock_data, config->clock_output);
+#else
 		err = clock_control_off(config->clock_dev,
 					(clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0) {
 			return err;
 		}
@@ -796,13 +836,22 @@ static int iadc_init(const struct device *dev)
 
 	data->dev = dev;
 
-	ret = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
-	if (ret < 0 && ret != -EALREADY) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	/* Select the clock source. An instance with a fixed source has no request. */
+	ret = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+	if (ret < 0 && ret != -ENOENT) {
 		return ret;
 	}
 
+	ret = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (ret >= 0) {
+		data->clock_rate = (uint32_t)ret;
+		ret = 0;
+	}
+#else
 	ret = clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
 				     &data->clock_rate);
+#endif
 	if (ret < 0) {
 		return ret;
 	}
@@ -818,6 +867,10 @@ static int iadc_init(const struct device *dev)
 
 	adc_context_unlock_unconditionally(&data->ctx);
 
+	/*
+	 * The PM action turns the clock on when the device becomes active,
+	 * which is now if runtime PM is not enabled for it.
+	 */
 	return pm_device_driver_init(dev, iadc_pm_action);
 }
 
@@ -841,17 +894,29 @@ static DEVICE_API(adc, iadc_api) = {
 #define IADC_DMA_CHANNEL(n)
 #endif
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define IADC_CLK_DEFINE(n) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(n))
+#define IADC_CLK_INIT(n)                                                                           \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(n)),                                     \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(n)),
+#else
+#define IADC_CLK_DEFINE(n)
+#define IADC_CLK_INIT(n)                                                                           \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                                        \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(n),
+#endif
+
 #define IADC_INIT(n)                                                                               \
+	IADC_CLK_DEFINE(n)                                                                         \
 	PINCTRL_DT_INST_DEFINE(n);                                                                 \
-	PM_DEVICE_DT_INST_DEFINE(n, iadc_pm_action);                                               \
+	PM_DEVICE_DT_INST_DEFINE(n, iadc_pm_action, PM_DEVICE_ISR_SAFE);                           \
                                                                                                    \
 	static void iadc_config_func_##n(void);                                                    \
                                                                                                    \
 	const static struct iadc_config iadc_config_##n = {                                        \
 		.base = (IADC_TypeDef *)DT_INST_REG_ADDR(n),                                       \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                         \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                                \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(n),                                          \
+		IADC_CLK_INIT(n)                                                                   \
 		.irq_cfg_func = iadc_config_func_##n,                                              \
 	};                                                                                         \
                                                                                                    \

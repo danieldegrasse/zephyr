@@ -8,7 +8,7 @@ description: |
 
 compatible: "silabs,i2c"
 
-include: [i2c-controller.yaml, pinctrl-device.yaml]
+include: [i2c-controller.yaml, pinctrl-device.yaml, clock-device.yaml]
 
 properties:
   reg:

@@ -9,7 +9,7 @@ description: |
 
 compatible: "silabs,iadc"
 
-include: [adc-controller.yaml, pinctrl-device.yaml]
+include: [adc-controller.yaml, pinctrl-device.yaml, clock-device.yaml]
 
 properties:
   reg:

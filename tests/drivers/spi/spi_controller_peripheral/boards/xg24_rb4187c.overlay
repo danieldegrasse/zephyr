@@ -15,8 +15,8 @@
  */
 
 /* Use a clock that gives a valid divider for the 250 kHz SPI clock of the spi_mode0 test */
-&em01grpcclk {
-	clocks = <&hfxo>;
+&em01grpcclk_default {
+	clocks = <&em01grpcclk CLOCK_SEL_EM01GRPCCLK_HFXO>;
 };
 
 &pinctrl {

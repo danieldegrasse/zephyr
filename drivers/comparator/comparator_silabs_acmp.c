@@ -8,6 +8,7 @@
 #include <zephyr/drivers/comparator.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/irq.h>
 #include <zephyr/pm/device.h>
@@ -22,8 +23,13 @@ LOG_MODULE_REGISTER(silabs_acmp, CONFIG_COMPARATOR_LOG_LEVEL);
 struct acmp_config {
 	ACMP_TypeDef *base;
 	const struct pinctrl_dev_config *pincfg;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	void (*irq_init)(void);
 	sl_hal_acmp_init_t init;
 	int input_negative;
@@ -42,8 +48,13 @@ static int acmp_pm_action(const struct device *dev, enum pm_device_action action
 	int err;
 
 	if (action == PM_DEVICE_ACTION_RESUME) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 		err = clock_control_on(config->clock_dev,
 				       (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0 && err != -EALREADY) {
 			return err;
 		}
@@ -58,8 +69,13 @@ static int acmp_pm_action(const struct device *dev, enum pm_device_action action
 	} else if (IS_ENABLED(CONFIG_PM_DEVICE) && (action == PM_DEVICE_ACTION_SUSPEND)) {
 		sl_hal_acmp_disable(config->base);
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_SLEEP);
+#else
 		err = clock_control_off(config->clock_dev,
 					(clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0) {
 			return err;
 		}
@@ -81,7 +97,11 @@ static int acmp_init(const struct device *dev)
 	const struct acmp_config *config = dev->config;
 
 	/* Enable ACMP Clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -224,7 +244,20 @@ static DEVICE_API(comparator, acmp_api) = {
 #endif
 
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define ACMP_CLK_DEFINE(inst) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(inst))
+#define ACMP_CLK_INIT(inst)                                                                        \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(inst)),                                  \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(inst)),
+#else
+#define ACMP_CLK_DEFINE(inst)
+#define ACMP_CLK_INIT(inst)                                                                        \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),                                     \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(inst),
+#endif
+
 #define ACMP_DEVICE(inst)                                                                          \
+	ACMP_CLK_DEFINE(inst)                                                                      \
 	PINCTRL_DT_INST_DEFINE(inst);                                                              \
 	PM_DEVICE_DT_INST_DEFINE(inst, acmp_pm_action);                                            \
                                                                                                    \
@@ -241,8 +274,7 @@ static DEVICE_API(comparator, acmp_api) = {
 	static const struct acmp_config acmp_config##inst = {                                      \
 		.base = (ACMP_TypeDef *)DT_INST_REG_ADDR(inst),                                    \
 		.pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(inst),                                    \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(inst)),                             \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(inst),                                       \
+		ACMP_CLK_INIT(inst)                                                                \
 		.irq_init = acmp_irq_init##inst,                                                   \
 		.init.bias_prog = DT_INST_PROP(inst, bias),                                        \
 		.init.input_range = DT_INST_ENUM_IDX(inst, input_range),                           \

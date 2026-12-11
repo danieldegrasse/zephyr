@@ -70,6 +70,7 @@ compatible: "silabs,vdac"
 include:
   - dac-controller.yaml
   - pinctrl-device.yaml
+  - clock-device.yaml
 
 properties:
   voltage-reference:

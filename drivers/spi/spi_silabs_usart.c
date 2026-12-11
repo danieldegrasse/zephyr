@@ -30,7 +30,13 @@ LOG_MODULE_REGISTER(spi_silabs_usart);
 #endif
 #endif /* CONFIG_PINCTRL */
 
-#ifdef CONFIG_CLOCK_CONTROL
+#if defined(CONFIG_CLOCK_MANAGEMENT)
+#include <zephyr/drivers/clock_management.h>
+#define USART_CLOCK_DEFINE(idx) CLOCK_MANAGEMENT_DT_INST_DEFINE(idx)
+#define GET_USART_CLOCK(idx)                            \
+	.clock_data = CLOCK_MANAGEMENT_DT_INST_GET(idx), \
+	.clock_output = CLOCK_MANAGEMENT_DT_INST_GET_OUTPUT(idx),
+#elif defined(CONFIG_CLOCK_CONTROL)
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
 #define GET_USART_CLOCK(idx)                            \
@@ -82,6 +88,10 @@ LOG_MODULE_REGISTER(spi_silabs_usart);
 #endif /* DT_NODE_HAS_PROP(n, peripheral_id) */
 
 
+#ifndef USART_CLOCK_DEFINE
+#define USART_CLOCK_DEFINE(idx)
+#endif
+
 #define SPI_WORD_SIZE 8
 
 /* Structure Declarations */
@@ -92,7 +102,10 @@ struct spi_silabs_usart_data {
 
 struct spi_silabs_usart_config {
 	USART_TypeDef *base;
-#ifdef CONFIG_CLOCK_CONTROL
+#if defined(CONFIG_CLOCK_MANAGEMENT)
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#elif defined(CONFIG_CLOCK_CONTROL)
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
 #else
@@ -122,7 +135,16 @@ static int spi_config(const struct device *dev,
 	mem_addr_t ctrl_reg = (mem_addr_t)&usart_config->base->CTRL;
 	uint32_t spi_frequency;
 
-#ifdef CONFIG_CLOCK_CONTROL
+#if defined(CONFIG_CLOCK_MANAGEMENT)
+	int err;
+
+	err = clock_management_get_rate(usart_config->clock_data, usart_config->clock_output);
+	if (err < 0) {
+		return err;
+	}
+	/* Max supported SPI frequency is half the source clock */
+	spi_frequency = (uint32_t)err / 2;
+#elif defined(CONFIG_CLOCK_CONTROL)
 	int err;
 
 	err = clock_control_get_rate(usart_config->clock_dev,
@@ -340,7 +362,12 @@ static int spi_silabs_usart_init(const struct device *dev)
 #endif
 
 	/* Enable USART clock */
-#ifdef CONFIG_CLOCK_CONTROL
+#if defined(CONFIG_CLOCK_MANAGEMENT)
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+	if (err < 0) {
+		return err;
+	}
+#elif defined(CONFIG_CLOCK_CONTROL)
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
 	if (err < 0 && err != -EALREADY) {
 		return err;
@@ -436,6 +463,7 @@ static DEVICE_API(spi, spi_silabs_usart_api) = {
 
 #ifdef CONFIG_PINCTRL
 #define SPI_INIT(n)				    \
+	USART_CLOCK_DEFINE(n)			    \
 	PINCTRL_DT_INST_DEFINE(n);			    \
 	static struct spi_silabs_usart_data spi_silabs_usart_data_##n = { \
 		SPI_CONTEXT_INIT_LOCK(spi_silabs_usart_data_##n, ctx), \
@@ -459,6 +487,7 @@ static DEVICE_API(spi, spi_silabs_usart_api) = {
 			&spi_silabs_usart_api);
 #else
 #define SPI_INIT(n)				    \
+	USART_CLOCK_DEFINE(n)			    \
 	static struct spi_silabs_usart_data spi_silabs_usart_data_##n = { \
 		SPI_CONTEXT_INIT_LOCK(spi_silabs_usart_data_##n, ctx), \
 		SPI_CONTEXT_INIT_SYNC(spi_silabs_usart_data_##n, ctx), \

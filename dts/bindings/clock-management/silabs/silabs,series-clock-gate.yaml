@@ -1,0 +1,34 @@
+# Copyright (c) 2026 Silicon Laboratories Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Bus clock gate of the Clock Management Unit (CMU) on Silicon Labs Series 2
+  and Series 3 devices.
+
+  The node is a child of the node of the CLKENx register that holds the gate.
+
+  A clock state turns the gate on with the value 1 and off with the value 0.
+  A consumer can also turn the gate of its clock output on and off with
+  clock_management_on() and clock_management_off().
+
+compatible: "silabs,series-clock-gate"
+
+include: [clock-node.yaml]
+
+properties:
+  reg:
+    required: true
+    description: |
+      Bit of the gate in the register of the parent node, and the width of 1.
+
+  input:
+    type: phandle
+    description: |
+      Clock node that gives the module its functional clock. A module that
+      has no functional clock has no input.
+
+  "#clock-cells":
+    const: 1
+
+clock-cells:
+  - enable

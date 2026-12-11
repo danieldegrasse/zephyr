@@ -1184,7 +1184,7 @@ def write_dep_info(node: edtlib.Node) -> None:
     # and do not need clock configuration notifications.
     clock_ords = []
     for dep in node.required_by:
-        if not (("compatible" in dep.props) and (dep.props["compatible"] == "clock-state")):
+        if "clock-state" not in dep.compats:
             clock_ords.append(dep)
 
     out_comment("Ordinals for clock dependencies:")

@@ -18,6 +18,7 @@
 #include "spi_rtio.h"
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/dma/dma_silabs_ldma.h>
 #include <zephyr/drivers/dma.h>
@@ -60,8 +61,13 @@ struct spi_silabs_eusart_data {
 
 struct spi_silabs_eusart_config {
 	EUSART_TypeDef *base;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	uint32_t clock_frequency;
 	const struct pinctrl_dev_config *pcfg;
 	uint8_t sdo_overrun;
@@ -149,9 +155,17 @@ static int spi_silabs_eusart_setup(const struct device *dev, const struct spi_co
 
 		init.master = false;
 	} else {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_get_rate(eusart_cfg->clock_data, eusart_cfg->clock_output);
+		if (err >= 0) {
+			ref_frequency = (uint32_t)err;
+			err = 0;
+		}
+#else
 		err = clock_control_get_rate(eusart_cfg->clock_dev,
 					     (clock_control_subsys_t)&eusart_cfg->clock_cfg,
 					     &ref_frequency);
+#endif
 		if (err != 0) {
 			return err;
 		}
@@ -244,8 +258,13 @@ static int spi_silabs_eusart_setup(const struct device *dev, const struct spi_co
 	}
 #endif
 	/* Enable EUSART clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(eusart_cfg->clock_data,
+					     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(eusart_cfg->clock_dev,
 			       (clock_control_subsys_t)&eusart_cfg->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		goto exit;
 	}
@@ -309,8 +328,13 @@ static int spi_silabs_eusart_pm_action(const struct device *dev, enum pm_device_
 
 	switch (action) {
 	case PM_DEVICE_ACTION_RESUME:
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		ret = clock_management_request_state(eusart_config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 		ret = clock_control_on(eusart_config->clock_dev,
 				       (clock_control_subsys_t)&eusart_config->clock_cfg);
+#endif
 
 		if (ret == -EALREADY) {
 			ret = 0;
@@ -324,8 +348,13 @@ static int spi_silabs_eusart_pm_action(const struct device *dev, enum pm_device_
 	case PM_DEVICE_ACTION_SUSPEND:
 		pinctrl_apply_state(eusart_config->pcfg, PINCTRL_STATE_SLEEP);
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		ret = clock_management_request_state(eusart_config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_SLEEP);
+#else
 		ret = clock_control_off(eusart_config->clock_dev,
 					(clock_control_subsys_t)&eusart_config->clock_cfg);
+#endif
 		if (ret == -EALREADY) {
 			ret = 0;
 		}
@@ -744,8 +773,17 @@ out:
 /* API Functions */
 static int spi_silabs_eusart_init(const struct device *dev)
 {
+	__maybe_unused const struct spi_silabs_eusart_config *eusart_cfg = dev->config;
 	struct spi_silabs_eusart_data *data = dev->data;
 	int err;
+
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	/* Select the clock source. An instance with a fixed source has no request. */
+	err = clock_management_request_state(eusart_cfg->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+	if (err < 0 && err != -ENOENT) {
+		return err;
+	}
+#endif
 
 	err = spi_context_cs_configure_all(&data->ctx);
 	if (err < 0) {
@@ -824,7 +862,20 @@ static DEVICE_API(spi, spi_silabs_eusart_api) = {
 #define SPI_SILABS_EUSART_DMA_CHANNEL(index, dir)
 #endif
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define EUSART_SPI_CLK_DEFINE(n) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(n))
+#define EUSART_SPI_CLK_INIT(n)                                                                     \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(n)),                                     \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(n)),
+#else
+#define EUSART_SPI_CLK_DEFINE(n)
+#define EUSART_SPI_CLK_INIT(n)                                                                     \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                                        \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(n),
+#endif
+
 #define SPI_INIT(n) \
+	EUSART_SPI_CLK_DEFINE(n)                                                                   \
 	PINCTRL_DT_INST_DEFINE(n); \
 	static struct spi_silabs_eusart_data spi_silabs_eusart_data_##n = { \
 		SPI_CONTEXT_INIT_LOCK(spi_silabs_eusart_data_##n, ctx), \
@@ -836,8 +887,7 @@ static DEVICE_API(spi, spi_silabs_eusart_api) = {
 	static struct spi_silabs_eusart_config spi_silabs_eusart_cfg_##n = { \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n), \
 		.base = (EUSART_TypeDef *)DT_INST_REG_ADDR(n), \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)), \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(n), \
+		EUSART_SPI_CLK_INIT(n)                                                             \
 		.sdo_overrun = (uint8_t)SPI_SDO_OVERRUN_DT(n), \
 		.clock_frequency = DT_INST_PROP_OR(n, clock_frequency, 1000000), \
 	}; \

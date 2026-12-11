@@ -8,6 +8,7 @@
 
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 
 #include <sl_hal_gpcrc.h>
 
@@ -17,8 +18,13 @@ LOG_MODULE_REGISTER(silabs_gpcrc, CONFIG_CRC_LOG_LEVEL);
 #define DT_DRV_COMPAT silabs_gpcrc
 
 struct crc_silabs_config {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	GPCRC_TypeDef *gpcrc;
 };
 
@@ -256,12 +262,18 @@ static int crc_silabs_init(const struct device *dev)
 	const struct crc_silabs_config *config = dev->config;
 	struct crc_silabs_data *data = dev->data;
 
+#ifndef CONFIG_CLOCK_MANAGEMENT
 	if (!device_is_ready(config->clock_dev)) {
 		return -ENODEV;
 	}
+#endif
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	ret = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	ret = clock_control_on(config->clock_dev,
 		(clock_control_subsys_t)(uintptr_t)&config->clock_cfg);
+#endif
 
 	if ((ret != 0) && (ret != -EALREADY)) {
 		return ret;
@@ -273,11 +285,23 @@ static int crc_silabs_init(const struct device *dev)
 }
 
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define GPCRC_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(idx))
+#define GPCRC_CLK_INIT(idx)                                                                        \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(idx)),                                   \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(idx)),
+#else
+#define GPCRC_CLK_DEFINE(idx)
+#define GPCRC_CLK_INIT(idx)                                                                        \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                      \
+	.clock_cfg = SILABS_DT_CLOCK_CFG(DT_DRV_INST(idx)),
+#endif
+
 #define CRC_SILABS_GPCRC_INIT(idx)                                                                \
+	GPCRC_CLK_DEFINE(idx)                                                                      \
 	static struct crc_silabs_data silabs_gpcrc_data_##idx;                                    \
 	static const struct crc_silabs_config silabs_gpcrc_config_##idx = {                       \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                             \
-		.clock_cfg = SILABS_DT_CLOCK_CFG(DT_DRV_INST(idx)),                               \
+		GPCRC_CLK_INIT(idx)                                                                \
 		.gpcrc = (GPCRC_TypeDef *)DT_INST_REG_ADDR(idx),                                  \
 	};                                                                                        \
 	                                                                                          \

@@ -14,7 +14,7 @@ description: |
 
 compatible: "silabs,ldma"
 
-include: dma-controller.yaml
+include: [dma-controller.yaml, clock-device.yaml]
 
 properties:
   reg:

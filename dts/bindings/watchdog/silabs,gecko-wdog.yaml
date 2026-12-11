@@ -8,7 +8,7 @@ description: Watchdog timer for Silicon Labs Series 0-2 SoCs.
 
 compatible: "silabs,gecko-wdog"
 
-include: base.yaml
+include: [base.yaml, clock-device.yaml]
 
 properties:
   reg:

@@ -23,6 +23,7 @@ compatible: "silabs,series2-dcdc"
 
 include:
   - name: base.yaml
+  - name: clock-device.yaml
   - name: regulator.yaml
     property-allowlist:
       - regulator-boot-on

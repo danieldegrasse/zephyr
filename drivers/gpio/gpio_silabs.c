@@ -11,6 +11,7 @@
 #include <zephyr/drivers/gpio/gpio_utils.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/logging/log.h>
@@ -32,10 +33,16 @@ LOG_MODULE_REGISTER(gpio_silabs, CONFIG_GPIO_LOG_LEVEL);
 struct gpio_silabs_common_config {
 	/* IRQ configuration function */
 	void (*irq_connect)(const struct device *dev);
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	/* Clock management data and output of the GPIO module */
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	/* Clock device */
 	const struct device *clock;
 	/* Clock control subsystem */
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 };
 
 struct gpio_silabs_common_data {
@@ -451,7 +458,11 @@ static int gpio_silabs_common_init(const struct device *dev)
 	int ret;
 
 	/* Enable clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	ret = clock_management_request_state(cfg->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	ret = clock_control_on(cfg->clock, (clock_control_subsys_t)&cfg->clock_cfg);
+#endif
 	if (ret < 0 && ret != -EALREADY) {
 		return ret;
 	}
@@ -470,7 +481,20 @@ static int gpio_silabs_common_init(const struct device *dev)
 		.pin = DT_PROP_BY_IDX(node, silabs_wakeup_pins, idx),                              \
 	},
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define GPIO_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(idx))
+#define GPIO_CLK_INIT(idx)                                                                         \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(idx)),                                   \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(idx)),
+#else
+#define GPIO_CLK_DEFINE(idx)
+#define GPIO_CLK_INIT(idx)                                                                         \
+	.clock = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                          \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),
+#endif
+
 #define GPIO_CONTROLLER_INIT(idx)                                                                  \
+	GPIO_CLK_DEFINE(idx)                                                                       \
 	static struct gpio_silabs_common_data gpio_silabs_common_data_##idx = {};                  \
 	static void gpio_silabs_irq_connect_##idx(const struct device *dev)                        \
 	{                                                                                          \
@@ -485,8 +509,7 @@ static int gpio_silabs_common_init(const struct device *dev)
 	}                                                                                          \
 	static const struct gpio_silabs_common_config gpio_silabs_common_config_##idx = {          \
 		.irq_connect = gpio_silabs_irq_connect_##idx,                                      \
-		.clock = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                  \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),                                        \
+		GPIO_CLK_INIT(idx)                                                                 \
 	};                                                                                         \
 	DEVICE_DT_INST_DEFINE(idx, gpio_silabs_common_init, NULL, &gpio_silabs_common_data_##idx,  \
 			      &gpio_silabs_common_config_##idx, PRE_KERNEL_1,                      \

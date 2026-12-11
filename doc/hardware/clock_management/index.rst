@@ -300,28 +300,42 @@ included in the build.
 Enabling and Disabling Clocks
 =============================
 
-Clocks can be enabled or disabled by using the functions
+A clock output can be enabled or disabled by using the functions
 :c:func:`clock_management_on` and :c:func:`clock_management_off`. These functions
-will enable or disable all producers a given clock output depends on. When
-:kconfig:option:`CONFIG_CLOCK_MANAGEMENT_RUNTIME` is set, calls to these functions
-use reference counting, so producers with multiple consumers will not be disabled
-until all consumers have balanced their call to :c:func:`clock_management_on`
-with a call to :c:func:`clock_management_off`.
+turn the gate of the clock output on or off. The gate of an output is the clock
+node that the output is a child of, provided that no other clock takes that node
+as its input. The producers above the gate are not changed by these functions.
+They are configured by clock states, and a consumer keeps them running with
+:c:func:`clock_management_request_state`.
+
+If other clocks take the parent node of the output as their input, that node is
+shared, and :c:func:`clock_management_on` and :c:func:`clock_management_off` do
+nothing for the output.
+
+Both functions take a spinlock and do not sleep. They can be called from an
+interrupt handler and with a spinlock held, in every configuration. A device
+with :c:macro:`PM_DEVICE_ISR_SAFE` can therefore gate its clock in its power
+management action.
+
+When :kconfig:option:`CONFIG_CLOCK_MANAGEMENT_RUNTIME` is set, calls to these
+functions use reference counting, so the gate of an output with multiple
+consumers is not disabled until all consumers have balanced their call to
+:c:func:`clock_management_on` with a call to :c:func:`clock_management_off`.
 
 .. note::
 
    When :kconfig:option:`CONFIG_CLOCK_MANAGEMENT_RUNTIME` is disabled,
-   :c:func:`clock_management_off` will gate all parent producers unconditionally.
-   This can be a dangerous operation, as no check is made to validate other
-   consumers are not using the producer.
+   :c:func:`clock_management_off` gates the output unconditionally. No check is
+   made that another consumer of the same output does not use it.
 
 Gating Unused Clocks
 ====================
 
 When :kconfig:option:`CONFIG_CLOCK_MANAGEMENT_RUNTIME` is enabled, it is
 possible to gate unused clocks within the system, by calling
-:c:func:`clock_management_disable_unused`. All clocks that do not have a
-reference count set via :c:func:`clock_management_on` will be gated.
+:c:func:`clock_management_disable_unused`. The gate of each clock output that
+does not have a reference count set via :c:func:`clock_management_on` will be
+turned off. Clocks above these gates are not changed.
 
 Locking Clock States and Requests
 =================================
@@ -848,6 +862,10 @@ general guidance on implementing each API is provided below:
 
   * Power the clock on or off depending on the argument provided from the clock
     framework
+  * The clock framework calls this function only for a clock that has clock
+    outputs as its only dependents. It is called with a spinlock held, and from
+    interrupt handlers, so it must not sleep and must not log. A clock that
+    other clocks depend on is turned on and off by :c:func:`clock_configure`.
 
 
 * :c:func:`clock_get_rate` (root clocks only)

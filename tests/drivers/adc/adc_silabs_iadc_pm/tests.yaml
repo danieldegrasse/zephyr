@@ -1,0 +1,19 @@
+common:
+  tags:
+    - drivers
+    - adc
+    - pm
+  depends_on: adc
+  harness: ztest
+  platform_allow:
+    - xg24_rb4186c
+    - xg24_rb4187c
+    - xg24_dk2601b
+tests:
+  drivers.adc.silabs_iadc_pm:
+    extra_configs:
+      - CONFIG_TEST_LOGGING_DEFAULTS=n
+      - CONFIG_LOG=n
+  drivers.adc.silabs_iadc_pm.log:
+    extra_configs:
+      - CONFIG_LOG=y

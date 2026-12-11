@@ -103,6 +103,7 @@ config CLOCK_MANAGEMENT_MUX
 	  select a clock parent.
 
 source "drivers/clock_management/nxp_syscon/Kconfig"
+source "drivers/clock_management/silabs/Kconfig"
 
 module = CLOCK_MANAGEMENT
 module-str = clock-management

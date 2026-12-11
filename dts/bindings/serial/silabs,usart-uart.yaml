@@ -6,7 +6,7 @@ description: |
 
 compatible: "silabs,usart-uart"
 
-include: [uart-controller.yaml, pinctrl-device.yaml]
+include: [uart-controller.yaml, pinctrl-device.yaml, clock-device.yaml]
 
 properties:
   reg:

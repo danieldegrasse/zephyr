@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/irq.h>
@@ -45,8 +46,13 @@ struct uart_dma_channel {
 #endif
 struct uart_silabs_config {
 	const struct pinctrl_dev_config *pcfg;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	USART_TypeDef *base;
 	void (*irq_config_func)(const struct device *dev);
 };
@@ -1067,8 +1073,16 @@ static int uart_silabs_configure(const struct device *dev,
 		return -EINVAL;
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err >= 0) {
+		ref_freq = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
 				     &ref_freq);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -1124,13 +1138,25 @@ static int uart_silabs_init(const struct device *dev)
 
 	/* The peripheral and gpio clock are already enabled from soc and gpio driver */
 	/* Enable USART clock */
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err >= 0) {
+		ref_freq = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
 				     &ref_freq);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -1160,8 +1186,13 @@ static int uart_silabs_pm_action(const struct device *dev, enum pm_device_action
 	__maybe_unused struct uart_silabs_data *data = dev->data;
 
 	if (action == PM_DEVICE_ACTION_RESUME) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 		err = clock_control_on(config->clock_dev,
 				       (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0 && err != -EALREADY) {
 			return err;
 		}
@@ -1183,8 +1214,13 @@ static int uart_silabs_pm_action(const struct device *dev, enum pm_device_action
 #endif
 		USART_Enable(config->base, usartDisable);
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_SLEEP);
+#else
 		err = clock_control_off(config->clock_dev,
 					(clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0) {
 			return err;
 		}
@@ -1273,7 +1309,20 @@ static DEVICE_API(uart, uart_silabs_driver_api) = {
 		irq_enable(DT_INST_IRQ_BY_NAME(idx, tx, irq));                                     \
 	}
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define USART_UART_CLK_DEFINE(idx) CLOCK_MANAGEMENT_DT_DEFINE(DT_DRV_INST(idx))
+#define USART_UART_CLK_INIT(idx)                                                                   \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_DRV_INST(idx)),                                   \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_DRV_INST(idx)),
+#else
+#define USART_UART_CLK_DEFINE(idx)
+#define USART_UART_CLK_INIT(idx)                                                                   \
+	.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                                      \
+	.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),
+#endif
+
 #define SILABS_USART_INIT(idx)                                                                     \
+	USART_UART_CLK_DEFINE(idx)                                                                 \
 	SILABS_USART_IRQ_HANDLER(idx);                                                             \
 	PINCTRL_DT_INST_DEFINE(idx);                                                               \
 	PM_DEVICE_DT_INST_DEFINE(idx, uart_silabs_pm_action);                                      \
@@ -1290,8 +1339,7 @@ static DEVICE_API(uart, uart_silabs_driver_api) = {
 	static const struct uart_silabs_config uart_silabs_cfg_##idx = {                           \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(idx),                                       \
 		.base = (USART_TypeDef *)DT_INST_REG_ADDR(idx),                                    \
-		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                              \
-		.clock_cfg = SILABS_DT_INST_CLOCK_CFG(idx),                                        \
+		USART_UART_CLK_INIT(idx)                                                           \
 		SILABS_USART_IRQ_HANDLER_FUNC(idx)                                                 \
 	};                                                                                         \
                                                                                                    \

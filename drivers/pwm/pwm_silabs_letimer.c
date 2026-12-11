@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/clock_control_silabs.h>
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/logging/log.h>
@@ -20,8 +21,13 @@ LOG_MODULE_REGISTER(pwm_silabs_letimer, CONFIG_PWM_LOG_LEVEL);
 
 struct silabs_letimer_pwm_config {
 	const struct pinctrl_dev_config *pcfg;
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	const struct clock_management_data *clock_data;
+	clock_output_t clock_output;
+#else
 	const struct device *clock_dev;
 	const struct silabs_clock_control_cmu_config clock_cfg;
+#endif
 	LETIMER_TypeDef *base;
 	int clock_div;
 	bool run_in_debug;
@@ -82,8 +88,16 @@ static int silabs_letimer_pwm_get_cycles_per_sec(const struct device *dev, uint3
 	uint32_t clock_rate;
 	int err;
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_get_rate(config->clock_data, config->clock_output);
+	if (err >= 0) {
+		clock_rate = (uint32_t)err;
+		err = 0;
+	}
+#else
 	err = clock_control_get_rate(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg,
 				     &clock_rate);
+#endif
 	if (err < 0) {
 		return err;
 	}
@@ -99,8 +113,13 @@ static int silabs_letimer_pwm_pm_action(const struct device *dev, enum pm_device
 	int err;
 
 	if (action == PM_DEVICE_ACTION_RESUME) {
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 		err = clock_control_on(config->clock_dev,
 				       (clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0 && err != -EALREADY) {
 			return err;
 		}
@@ -114,8 +133,13 @@ static int silabs_letimer_pwm_pm_action(const struct device *dev, enum pm_device
 	} else if (IS_ENABLED(CONFIG_PM_DEVICE) && (action == PM_DEVICE_ACTION_SUSPEND)) {
 		sl_hal_letimer_disable(config->base);
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+		err = clock_management_request_state(config->clock_data,
+						     CLOCK_MANAGEMENT_STATE_SLEEP);
+#else
 		err = clock_control_off(config->clock_dev,
 					(clock_control_subsys_t)&config->clock_cfg);
+#endif
 		if (err < 0) {
 			return err;
 		}
@@ -137,7 +161,11 @@ static int silabs_letimer_pwm_init(const struct device *dev)
 	const struct silabs_letimer_pwm_config *config = dev->config;
 	int err;
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+	err = clock_management_request_state(config->clock_data, CLOCK_MANAGEMENT_STATE_DEFAULT);
+#else
 	err = clock_control_on(config->clock_dev, (clock_control_subsys_t)&config->clock_cfg);
+#endif
 	if (err < 0 && err != -EALREADY) {
 		return err;
 	}
@@ -155,14 +183,26 @@ static DEVICE_API(pwm, silabs_letimer_pwm_api) = {
 	.get_cycles_per_sec = silabs_letimer_pwm_get_cycles_per_sec,
 };
 
+#ifdef CONFIG_CLOCK_MANAGEMENT
+#define LETIMER_PWM_CLK_DEFINE(inst) CLOCK_MANAGEMENT_DT_DEFINE(DT_INST_PARENT(inst))
+#define LETIMER_PWM_CLK_INIT(inst)                                                                 \
+	.clock_data = CLOCK_MANAGEMENT_DT_GET(DT_INST_PARENT(inst)),                               \
+	.clock_output = CLOCK_MANAGEMENT_DT_GET_OUTPUT(DT_INST_PARENT(inst)),
+#else
+#define LETIMER_PWM_CLK_DEFINE(inst)
+#define LETIMER_PWM_CLK_INIT(inst)                                                                 \
+	.clock_dev = DEVICE_DT_GET(DT_CLOCKS_CTLR(DT_INST_PARENT(inst))),                          \
+	.clock_cfg = SILABS_DT_CLOCK_CFG(DT_INST_PARENT(inst)),
+#endif
+
 #define LETIMER_PWM_INIT(inst)                                                                     \
+	LETIMER_PWM_CLK_DEFINE(inst)                                                               \
 	PINCTRL_DT_INST_DEFINE(inst);                                                              \
 	PM_DEVICE_DT_INST_DEFINE(inst, silabs_letimer_pwm_pm_action);                              \
                                                                                                    \
 	static const struct silabs_letimer_pwm_config letimer_pwm_config_##inst = {                \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(inst),                                      \
-		.clock_dev = DEVICE_DT_GET(DT_CLOCKS_CTLR(DT_INST_PARENT(inst))),                  \
-		.clock_cfg = SILABS_DT_CLOCK_CFG(DT_INST_PARENT(inst)),                            \
+		LETIMER_PWM_CLK_INIT(inst)                                                         \
 		.base = (LETIMER_TypeDef *)DT_REG_ADDR(DT_INST_PARENT(inst)),                      \
 		.run_in_debug = DT_PROP(DT_INST_PARENT(inst), run_in_debug),                       \
 		.clock_div = DT_ENUM_IDX(DT_INST_PARENT(inst), clock_div),                         \

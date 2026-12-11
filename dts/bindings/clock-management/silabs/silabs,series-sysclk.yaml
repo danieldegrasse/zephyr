@@ -1,0 +1,50 @@
+# Copyright (c) 2026 Silicon Laboratories Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  System clock controller of the Clock Management Unit (CMU) on Silicon Labs
+  Series 2 and Series 3 devices.
+
+  The controller selects the source of SYSCLK and sets the prescalers of HCLK
+  and PCLK in one configuration, because a change of any of them needs the
+  same sequence for flash wait states and voltage scaling. The specifiers have
+  the following meaning:
+  - source: index of the SYSCLK source in the "input-sources" property
+  - hclk-div: divider from SYSCLK to HCLK
+  - pclk-div: divider from HCLK to PCLK
+
+  The controller must have child nodes named sysclk, hclk and pclk. Other
+  clock nodes name these child nodes as their source.
+
+compatible: "silabs,series-sysclk"
+
+include: [clock-node.yaml]
+
+properties:
+  reg:
+    required: true
+
+  input-sources:
+    type: phandles
+    required: true
+    description: |
+      Clock nodes that can be the source of SYSCLK, in the order of the values
+      of the select field. A source that is disabled in devicetree cannot be
+      selected.
+
+  "#clock-cells":
+    const: 3
+
+clock-cells:
+  - source
+  - hclk-div
+  - pclk-div
+
+child-binding:
+  description: Clock that leaves the controller. The node name is sysclk, hclk or pclk.
+
+  properties:
+    "#clock-cells":
+      type: int
+      const: 0
+      required: true

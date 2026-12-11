@@ -9,6 +9,7 @@
  * @brief SoC initialization for Silicon Labs Series 2 products
  */
 
+#include <zephyr/drivers/clock_management.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -40,6 +41,10 @@ LOG_MODULE_REGISTER(soc, CONFIG_SOC_LOG_LEVEL);
 Z_ISR_DECLARE_DIRECT(DT_IRQ(DT_NODELABEL(hfxo), irq), 0, sl_hfxo_manager_irq_handler);
 #endif
 
+#if defined(CONFIG_CLOCK_MANAGEMENT)
+CLOCK_MANAGEMENT_DT_DEFINE(DT_NODELABEL(cpu0));
+#endif
+
 void soc_early_init_hook(void)
 {
 	/* Handle chip errata */
@@ -49,6 +54,15 @@ void soc_early_init_hook(void)
 		sl_device_init_dcdc();
 	}
 	sl_clock_manager_init();
+
+#if defined(CONFIG_CLOCK_MANAGEMENT)
+	/*
+	 * The clock manager has applied the default state of each clock domain.
+	 * This request makes the CPU a consumer of the system clock and locks it.
+	 */
+	(void)clock_management_request_state(CLOCK_MANAGEMENT_DT_GET(DT_NODELABEL(cpu0)),
+					     CLOCK_MANAGEMENT_STATE_DEFAULT);
+#endif
 
 	if (IS_ENABLED(CONFIG_SILABS_SISDK_SLEEPTIMER)) {
 		sl_sleeptimer_init();

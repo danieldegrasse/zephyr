@@ -12,7 +12,7 @@ config UART_SILABS_USART
 		if DT_HAS_SILABS_LDMA_ENABLED
 	select DMA if UART_ASYNC_API
 	select PINCTRL
-	select CLOCK_CONTROL
+	select CLOCK_CONTROL if !CLOCK_MANAGEMENT
 	help
 	  Enable the Silicon Labs usart driver.
 

@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <zephyr/ztest.h>
+#include <zephyr/irq_offload.h>
+#include <zephyr/spinlock.h>
 #include <zephyr/drivers/clock_management.h>
 #include <zephyr/logging/log.h>
 
@@ -236,36 +238,52 @@ ZTEST(clock_management_api, test_setrate)
 }
 
 #if DT_HAS_COMPAT_STATUS_OKAY(vnd_emul_clock_gateable)
-/* Only run this test if the gateable clock is present- this is all emulated,
- * so it likely only needs to run on native_sim
+/* Only run these tests if the gateable clocks are present- this is all
+ * emulated, so it likely only needs to run on native_sim
  */
 
 CLOCK_MANAGEMENT_DT_DEFINE(DT_NODELABEL(emul_dev3));
+CLOCK_MANAGEMENT_DT_DEFINE(DT_NODELABEL(emul_dev4));
+CLOCK_MANAGEMENT_DT_DEFINE(DT_NODELABEL(emul_dev5));
 static const struct clock_management_data *dev3_data =
 	CLOCK_MANAGEMENT_DT_GET(DT_NODELABEL(emul_dev3));
+static const struct clock_management_data *dev4_data =
+	CLOCK_MANAGEMENT_DT_GET(DT_NODELABEL(emul_dev4));
 clock_output_t dev3_out =
 	CLOCK_MANAGEMENT_DT_GET_OUTPUT_BY_NAME(DT_NODELABEL(emul_dev3), default);
+/* Consumer of the clock below the shared gate */
+static const struct clock_management_data *dev5_data =
+	CLOCK_MANAGEMENT_DT_GET(DT_NODELABEL(emul_dev5));
+clock_output_t dev4_out =
+	CLOCK_MANAGEMENT_DT_GET_OUTPUT_BY_NAME(DT_NODELABEL(emul_dev4), default);
 
 /*
- * Define a basic driver here for the gateable clock
+ * Define a basic driver here for the gateable clocks
  */
 
 #define DT_DRV_COMPAT vnd_emul_clock_gateable
 
-static bool clock_is_gated;
-
 struct gateable_clock_data {
 	STANDARD_CLK_SUBSYS_DATA_DEFINE
+	/* State of the gate */
+	bool on;
+	/* Number of calls to the on_off function */
+	int calls;
 };
 
 static clock_freq_t gateable_clock_recalc_rate(const struct clk *clk_hw, clock_freq_t parent_rate)
 {
-	return clock_is_gated ? parent_rate : 0;
+	struct gateable_clock_data *data = clk_hw->hw_data;
+
+	return data->on ? parent_rate : 0;
 }
 
 static int gateable_clock_onoff(const struct clk *clk_hw, bool on)
 {
-	clock_is_gated = !on;
+	struct gateable_clock_data *data = clk_hw->hw_data;
+
+	data->on = on;
+	data->calls++;
 	return 0;
 }
 
@@ -274,35 +292,99 @@ const struct clock_management_standard_api gateable_clock_api = {
 	.shared.on_off = gateable_clock_onoff,
 };
 
+#define GATEABLE_CLOCK_DATA(node) CONCAT(gate_clk_, DT_DEP_ORD(node))
+
+/* Each gate starts in the on state, like a gate that the boot code left on */
 #define GATEABLE_CLOCK_DEFINE(inst)                                            \
-	static struct gateable_clock_data gate_clk_##inst = {                  \
+	static struct gateable_clock_data GATEABLE_CLOCK_DATA(DT_DRV_INST(inst)) = { \
 		STANDARD_CLK_SUBSYS_DATA_INIT(CLOCK_DT_GET(DT_INST_PHANDLE(inst, input))) \
+		.on = true,                                                    \
 	};                                                                     \
 	CLOCK_DT_INST_DEFINE(inst,                                             \
-			     &gate_clk_##inst,                                 \
+			     &GATEABLE_CLOCK_DATA(DT_DRV_INST(inst)),          \
 			     &gateable_clock_api);
 
 DT_INST_FOREACH_STATUS_OKAY(GATEABLE_CLOCK_DEFINE)
 
+static struct gateable_clock_data *const gate =
+	&GATEABLE_CLOCK_DATA(DT_NODELABEL(test_emul_onoff_gate));
+static struct gateable_clock_data *const parent_gate =
+	&GATEABLE_CLOCK_DATA(DT_NODELABEL(test_emul_onoff_parent_gate));
+static struct gateable_clock_data *const shared_gate =
+	&GATEABLE_CLOCK_DATA(DT_NODELABEL(test_emul_onoff_shared_gate));
+
 ZTEST(clock_management_api, test_onoff)
 {
-	/* First disable all unused clocks. We should see the gateable one switch off. */
+	/* First disable all unused clock outputs. Only the gate of an output switches off. */
 	clock_management_disable_unused();
-	zassert_true(clock_is_gated, "Emulated clock is unused but did not gate");
+	zassert_false(gate->on, "Gate of an unused output did not switch off");
+	zassert_true(parent_gate->on, "Clock above the gate of an output was switched off");
+	zassert_true(shared_gate->on, "Clock with a clock below it was switched off");
 	/* Now enable the clock for dev3 */
-	clock_management_on(dev3_data, dev3_out);
-	zassert_false(clock_is_gated, "Emulated clock is in use but gated");
+	zassert_ok(clock_management_on(dev3_data, dev3_out));
+	zassert_true(gate->on, "Emulated clock is in use but gated");
+	zassert_equal(parent_gate->calls, 0, "Clock above the gate of the output was changed");
 	/* Make sure the clock doesn't turn off now, it is in use */
 	clock_management_disable_unused();
-	zassert_false(clock_is_gated, "Emulated clock is in use but gated during disabled_unused");
+	zassert_true(gate->on, "Emulated clock is in use but gated during disabled_unused");
 	/* Raise reference count to clock */
-	clock_management_on(dev3_data, dev3_out);
+	zassert_ok(clock_management_on(dev3_data, dev3_out));
 	/* Lower reference count */
-	clock_management_off(dev3_data, dev3_out);
-	zassert_false(clock_is_gated, "Emulated clock should not gate, one reference still exists");
+	zassert_ok(clock_management_off(dev3_data, dev3_out));
+	zassert_true(gate->on, "Emulated clock should not gate, one reference still exists");
 	/* Turn off the clock */
-	clock_management_off(dev3_data, dev3_out);
-	zassert_true(clock_is_gated, "Emulated clock is off but did not gate");
+	zassert_ok(clock_management_off(dev3_data, dev3_out));
+	zassert_false(gate->on, "Emulated clock is off but did not gate");
+	zassert_equal(parent_gate->calls, 0, "Clock above the gate of the output was changed");
+	/* One more off call leaves the gate off and the count at zero */
+	zassert_ok(clock_management_off(dev3_data, dev3_out));
+	zassert_ok(clock_management_on(dev3_data, dev3_out));
+	zassert_true(gate->on, "Emulated clock did not turn on after an unbalanced off");
+	zassert_ok(clock_management_off(dev3_data, dev3_out));
+	zassert_false(gate->on, "Emulated clock is off but did not gate");
+}
+
+ZTEST(clock_management_api, test_onoff_shared_parent)
+{
+	int calls = shared_gate->calls;
+
+	/* Another consumer uses a clock below the parent of the output of dev4 */
+	zassert_true(clock_management_get_rate(dev5_data, 0) >= 0);
+
+	/* The parent of this output has a clock below it, on and off leave it alone */
+	zassert_ok(clock_management_on(dev4_data, dev4_out));
+	zassert_ok(clock_management_off(dev4_data, dev4_out));
+	zassert_equal(shared_gate->calls, calls, "Shared clock was gated by a consumer");
+	zassert_true(shared_gate->on, "Shared clock was gated by a consumer");
+}
+
+static void onoff_from_isr(const void *arg)
+{
+	int *ret = (int *)arg;
+
+	ret[0] = clock_management_on(dev3_data, dev3_out);
+	ret[1] = clock_management_off(dev3_data, dev3_out);
+}
+
+ZTEST(clock_management_api, test_onoff_isr)
+{
+	static struct k_spinlock lock;
+	k_spinlock_key_t key;
+	int ret[2] = {-1, -1};
+
+	/* On and off are legal in an interrupt handler */
+	irq_offload(onoff_from_isr, ret);
+	zassert_ok(ret[0], "Failed to turn the clock on in an interrupt handler");
+	zassert_ok(ret[1], "Failed to turn the clock off in an interrupt handler");
+	zassert_false(gate->on, "Emulated clock is off but did not gate");
+
+	/* On and off are legal with a spinlock held */
+	key = k_spin_lock(&lock);
+	ret[0] = clock_management_on(dev3_data, dev3_out);
+	ret[1] = clock_management_off(dev3_data, dev3_out);
+	k_spin_unlock(&lock, key);
+	zassert_ok(ret[0], "Failed to turn the clock on with a spinlock held");
+	zassert_ok(ret[1], "Failed to turn the clock off with a spinlock held");
 }
 
 #endif /* DT_HAS_COMPAT_STATUS_OKAY(vnd_emul_clock_gateable) */

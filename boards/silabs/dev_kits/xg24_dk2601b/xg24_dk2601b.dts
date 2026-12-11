@@ -170,24 +170,24 @@
 	dpll-n = <3839>;
 };
 
-&em23grpaclk {
-	clocks = <&lfxo>;
+&em23grpaclk_default {
+	clocks = <&em23grpaclk CLOCK_SEL_EM23GRPACLK_LFXO>;
 };
 
-&em4grpaclk {
-	clocks = <&lfxo>;
+&em4grpaclk_default {
+	clocks = <&em4grpaclk CLOCK_SEL_EM4GRPACLK_LFXO>;
 };
 
-&sysrtcclk {
-	clocks = <&lfxo>;
+&sysrtc0_clock_default {
+	clocks = <&sysrtcclk CLOCK_SEL_SYSRTCCLK_LFXO &sysrtc0_gate 1>;
 };
 
-&wdog0clk {
-	clocks = <&lfxo>;
+&wdog0_clock_default {
+	clocks = <&wdog0clk CLOCK_SEL_WDOG0CLK_LFXO &wdog0_gate 1>;
 };
 
-&wdog1clk {
-	clocks = <&lfxo>;
+&wdog1_clock_default {
+	clocks = <&wdog1clk CLOCK_SEL_WDOG1CLK_LFXO &wdog1_gate 1>;
 };
 
 &usart0 {

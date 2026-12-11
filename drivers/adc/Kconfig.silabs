@@ -39,7 +39,7 @@ config ADC_SILABS_IADC
 	bool "Silabs Incremental ADC driver"
 	default y
 	depends on DT_HAS_SILABS_IADC_ENABLED
-	depends on CLOCK_CONTROL
+	depends on CLOCK_CONTROL || CLOCK_MANAGEMENT
 	select SILABS_SISDK_IADC
 	select ADC_CONFIGURABLE_INPUTS
 	select PINCTRL

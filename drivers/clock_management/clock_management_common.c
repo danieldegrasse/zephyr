@@ -77,6 +77,11 @@ struct clock_domain_data {
 struct clock_output_data {
 	/* Parent clock of this output node */
 	const struct clk *parent;
+	/*
+	 * Gate of this output: the parent clock, if no other clock takes it as
+	 * its input. NULL if other clocks depend on the parent clock.
+	 */
+	const struct clk *gate;
 #ifdef CONFIG_CLOCK_MANAGEMENT_RUNTIME
 	/* Token for the consumer which has locked the clock */
 	struct clock_management_data **consumer;
@@ -221,7 +226,34 @@ clock_freq_t clock_management_clk_rate(const struct clk *clk_hw)
 	return current_rate;
 }
 
+/* Protects the gate and the usage count of the parent clock of each output */
+static struct k_spinlock clock_gate_lock;
+
 #ifdef CONFIG_CLOCK_MANAGEMENT_RUNTIME
+
+/* Check if every child of a clock is a clock output */
+static bool clock_feeds_outputs_only(const struct clk *clk_hw)
+{
+	for (const clock_handle_t *child = clk_hw->children; *child != CLOCK_LIST_END; child++) {
+		if (clock_get_type(clk_from_handle(*child)) != CLK_TYPE_LEAF) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/* Disable the gate of a clock output if no consumer has turned it on */
+static void clock_gate_disable_unused(const struct clk *clk_hw)
+{
+	k_spinlock_key_t key = k_spin_lock(&clock_gate_lock);
+
+	if (clk_hw->subsys_data->usage_cnt == 0) {
+		(void)clock_onoff(clk_hw, false);
+	}
+
+	k_spin_unlock(&clock_gate_lock, key);
+}
 
 /* Entry in the stack used by clk_disable_unused */
 struct clock_disable_frame {
@@ -232,11 +264,11 @@ struct clock_disable_frame {
 };
 
 /**
- * Helper function to disable unused clocks below a given clock
+ * Helper function to disable unused output gates below a given clock
  *
- * This function will disable all children of the specified clock with a usage
- * count of zero, as well as the current clock if it is unused. Children are
- * always disabled before their parent.
+ * This function visits the specified clock and all clocks below it, and
+ * disables each clock that has only clock outputs as children and a usage
+ * count of zero.
  */
 static void clk_disable_unused(const struct clk *clk_hw)
 {
@@ -262,10 +294,13 @@ static void clk_disable_unused(const struct clk *clk_hw)
 			continue;
 		}
 
-		/* All children visited, check if the current clock is unused */
-		if (frame->disable_clk->subsys_data->usage_cnt == 0) {
-			/* Disable the clock */
-			clock_onoff(frame->disable_clk, false);
+		/*
+		 * All children visited. A clock with no clock below it is the
+		 * gate of its outputs, disable it if it is unused. Other clocks
+		 * are configured by clock states.
+		 */
+		if (clock_feeds_outputs_only(frame->disable_clk)) {
+			clock_gate_disable_unused(frame->disable_clk);
 		}
 		depth--;
 	}
@@ -276,9 +311,10 @@ static void clk_disable_unused(const struct clk *clk_hw)
 /**
  * @brief Disable unused clocks within the system
  *
- * Disable unused clocks within the system. This API will gate all clocks in
- * the system with a usage count of zero, when CONFIG_CLOCK_MANAGEMENT_RUNTIME
- * is enabled.
+ * Disable unused clock outputs within the system. This API will turn off the
+ * gate of each clock output that no consumer has turned on, when
+ * CONFIG_CLOCK_MANAGEMENT_RUNTIME is enabled. The clocks above these gates are
+ * not changed.
  */
 void clock_management_disable_unused(void)
 {
@@ -1230,120 +1266,101 @@ int clock_management_get_rate(const struct clock_management_data *data, clock_ou
 	return ret;
 }
 
-static int clock_management_onoff(const struct clk *clk_hw, bool on)
+/*
+ * Turn the gate of a clock output on or off. Only the parent clock of the
+ * output is changed, and only if no other clock takes it as its input. The
+ * clocks above it are configured by clock states.
+ */
+static int clock_management_gate(const struct clock_management_data *data,
+				 clock_output_t clk, bool on)
 {
-	const struct clk *child = clk_hw, *parent;
+	const struct clock_output_data *output_data;
+	const struct clk *gate;
+	k_spinlock_key_t key;
 	int ret = 0;
 
-	/* Walk up parents tree, turning on clocks as we go */
-	while (true) {
-#ifdef CONFIG_CLOCK_MANAGEMENT_RUNTIME
-		if ((child->subsys_data->usage_cnt == 1) && (!on)) {
-			/* Turn off the clock */
-			ret = clock_onoff(child, on);
-		} else if ((child->subsys_data->usage_cnt == 0) && (on)) {
-			/* Turn on the clock */
-			ret = clock_onoff(child, on);
-		}
-		if (ret < 0) {
-			return ret;
-		}
-		child->subsys_data->usage_cnt += on ? (1) : (-1);
-#else
-		ret = clock_onoff(child, on);
-		if (ret < 0) {
-			return ret;
-		}
-#endif
-		/* Get parent clock */
-		if (clock_get_type(child) == CLK_TYPE_ROOT) {
-			/* No parent clock, we're done */
-			break;
-		} else if (clock_get_type(child) == CLK_TYPE_STANDARD) {
-			/* Single parent clock */
-			parent = GET_CLK_PARENT(child);
-		} else {
-			/* Multi parent clock */
-			ret = clock_get_parent(child);
-			if (ret == -ENOTCONN) {
-				/* Clock has no parent, it is disconnected */
-				return 0;
-			} else if (ret < 0) {
-				/* Error getting parent */
-				return ret;
-			}
-			parent = GET_CLK_PARENTS(child)[ret];
-		}
-		child = parent;
+	if (!data || clk >= data->num_outputs) {
+		return -EINVAL;
 	}
 
-	return ret;
+	output_data = GET_CLK_CORE(data->clock_outputs[clk])->hw_data;
+	gate = output_data->gate;
+	if (gate == NULL) {
+		/* The parent clock has other users, it is not gated here */
+		return 0;
+	}
+
+	key = k_spin_lock(&clock_gate_lock);
+
+#ifdef CONFIG_CLOCK_MANAGEMENT_RUNTIME
+	uint8_t *usage_cnt = &gate->subsys_data->usage_cnt;
+
+	if (on) {
+		if (*usage_cnt == 0) {
+			ret = clock_onoff(gate, true);
+		}
+		if ((ret == 0) || (ret == -ENOSYS)) {
+			(*usage_cnt)++;
+		}
+	} else {
+		if (*usage_cnt <= 1) {
+			ret = clock_onoff(gate, false);
+		}
+		if (((ret == 0) || (ret == -ENOSYS)) && (*usage_cnt > 0)) {
+			(*usage_cnt)--;
+		}
+	}
+#else
+	ret = clock_onoff(gate, on);
+#endif
+
+	k_spin_unlock(&clock_gate_lock, key);
+
+	/* A clock without an on_off function has no gate */
+	return (ret == -ENOSYS) ? 0 : ret;
 }
 
 /**
- * @brief Enable a clock output and its sources
+ * @brief Enable a clock output
  *
- * Turns a clock output and its sources on. This function will
- * unconditionally enable the clock and its sources.
+ * Turns on the gate of a clock output, which is the clock that the output is
+ * a child of. The clocks above the gate are not changed, they are configured
+ * by clock states. If other clocks take the parent clock of the output as
+ * their input, it is not a gate of this output and this function does nothing.
+ *
+ * This function does not sleep. It can be called from an interrupt handler
+ * and with a spinlock held.
  * @param data Clock management data structure for the device
  * @param clk clock output to turn on
  * @return -EINVAL if parameters are invalid
- * @return -ENOSYS if clock does not implement on_off API
  * @return -EIO if clock could not be turned on
- * @return -EBUSY if clock cannot be modified at this time
  * @return negative errno for other error turning clock on or off
  * @return 0 on success
  */
 int clock_management_on(const struct clock_management_data *data, clock_output_t clk)
 {
-	const struct clock_output_data *output_data;
-	int ret;
-
-	if (!data || clk >= data->num_outputs) {
-		return -EINVAL;
-	}
-
-	output_data = GET_CLK_CORE(data->clock_outputs[clk])->hw_data;
-
-	CLOCK_MGMT_LOCK();
-
-	ret = clock_management_onoff(output_data->parent, true);
-
-	CLOCK_MGMT_UNLOCK();
-	return ret;
+	return clock_management_gate(data, clk, true);
 }
 
 /**
- * @brief Disable a clock output and its sources
+ * @brief Disable a clock output
  *
- * Turns a clock output and its sources off. This function will
- * unconditionally disable the output and its sources.
+ * Turns off the gate of a clock output, see clock_management_on(). When
+ * CONFIG_CLOCK_MANAGEMENT_RUNTIME is set, the gate is turned off when the last
+ * consumer that turned it on calls this function.
+ *
+ * This function does not sleep. It can be called from an interrupt handler
+ * and with a spinlock held.
  * @param data Clock management data structure for the device
  * @param clk clock output to turn off
  * @return -EINVAL if parameters are invalid
- * @return -ENOSYS if clock does not implement on_off API
  * @return -EIO if clock could not be turned off
- * @return -EBUSY if clock cannot be modified at this time
  * @return negative errno for other error turning clock on or off
  * @return 0 on success
  */
 int clock_management_off(const struct clock_management_data *data, clock_output_t clk)
 {
-	const struct clock_output_data *output_data;
-	int ret;
-
-	if (!data || clk >= data->num_outputs) {
-		return -EINVAL;
-	}
-
-	output_data = GET_CLK_CORE(data->clock_outputs[clk])->hw_data;
-
-	CLOCK_MGMT_LOCK();
-
-	ret = clock_management_onoff(output_data->parent, false);
-
-	CLOCK_MGMT_UNLOCK();
-	return ret;
+	return clock_management_gate(data, clk, false);
 }
 
 #ifdef CONFIG_CLOCK_MANAGEMENT_SET_RATE
@@ -1738,11 +1755,26 @@ out:
 #define CLOCK_OUTPUT_RUNTIME_INIT(inst)
 #endif
 
+/* Expands to "1," for a child node that is a clock output */
+#define CLOCK_OUTPUT_CHILD_TERM(node)                                          \
+	IF_ENABLED(DT_NODE_HAS_COMPAT(node, clock_output), (1,))
+
+/*
+ * Expands to 1 if each clock dependent of the node is a clock output that is
+ * a child of the node, which means that no other clock takes the node as
+ * its input.
+ */
+#define CLOCK_FEEDS_OUTPUTS_ONLY(node)                                         \
+	IS_EQ(NUM_VA_ARGS_LESS_1(DT_SUPPORTS_CLK_ORDS(node) 0),                \
+	      NUM_VA_ARGS_LESS_1(DT_FOREACH_CHILD(node, CLOCK_OUTPUT_CHILD_TERM) 0))
+
 #define CLOCK_OUTPUT_DEFINE(inst)                                              \
 	CLOCK_OUTPUT_RUNTIME_DEFINE(inst)                                      \
 	static const struct clock_output_data                                  \
 	CONCAT(clock_output_, DT_INST_DEP_ORD(inst)) = {                       \
 		.parent = CLOCK_DT_GET(DT_INST_PARENT(inst)),                  \
+		.gate = COND_CODE_1(CLOCK_FEEDS_OUTPUTS_ONLY(DT_INST_PARENT(inst)), \
+				    (CLOCK_DT_GET(DT_INST_PARENT(inst))), (NULL)), \
 		CLOCK_OUTPUT_RUNTIME_INIT(inst)                                \
 	};                                                                     \
 	LEAF_CLOCK_DT_INST_DEFINE(inst,                                        \
