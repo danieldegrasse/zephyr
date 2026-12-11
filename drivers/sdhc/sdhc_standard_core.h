@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright 2026 NXP
+ * SPDX-FileCopyrightText: Copyright 2026, Analog Devices Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -496,6 +497,14 @@ BUILD_ASSERT(sizeof(struct sdhc_adma2_desc64) == 12U);
 #define SDHC_ADMA2_DESC_INT   BIT(2)
 #define SDHC_ADMA2_DESC_TRAN  BIT(5)
 
+/** Maximum number of attempts for tuning */
+#define SDHC_STANDARD_TUNING_MAX_ATTEMPTS 40U
+
+/** Number of clock cycles to send SD card at init */
+#define SDHC_STANDARD_INIT_CLOCK_CYCLES 74U
+/** Minimum delay in microseconds for SD card initialization */
+#define SDHC_STANDARD_MIN_INIT_DELAY_US 1000U
+
 /** @brief 32-bit ADMA2 descriptor entry (SD Host Controller Spec v3.00). */
 struct sdhc_standard_adma2_desc32 {
 	uint16_t attr;
@@ -636,6 +645,8 @@ struct sdhc_standard_host_common_data {
 	bool adma2;
 	/* ADMA2 uses 64-bit addresses (12-byte descriptor lines) */
 	bool adma2_64;
+	/* Tracks if init clocks are needed */
+	bool init_clocks_needed;
 	/** @endcond */
 };
 

@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright 2026 NXP
+ * SPDX-FileCopyrightText: Copyright 2026, Analog Devices Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -16,6 +17,8 @@
 #endif
 
 #include "sdhc_standard_core.h"
+
+#define SDHC_STANDARD_MIN_INIT_DELAY_US 1000U
 
 LOG_MODULE_REGISTER(sdhc_standard, CONFIG_SDHC_LOG_LEVEL);
 
@@ -961,11 +964,7 @@ void sdhc_standard_response_read(const struct device *dev, struct sdhc_command *
 
 static uintptr_t sdhc_standard_dma_addr(void *virt)
 {
-#ifdef CONFIG_MMU
 	return k_mem_phys_addr(virt);
-#else
-	return (uintptr_t)virt;
-#endif
 }
 
 /*
@@ -1005,9 +1004,13 @@ static int sdhc_standard_adma2_setup(const struct device *dev, const struct sdhc
 		return -ENOTSUP;
 	}
 
-	/* Invalidating partial cache lines would discard data next to a read buffer */
 	if (read && (cache_line != 0U) &&
 	    (!IS_ALIGNED(xfer->data, cache_line) || !IS_ALIGNED(remaining, cache_line))) {
+		/* Invalidating partial cache lines would discard data next to a read buffer */
+		return -ENOTSUP;
+	} else if ((cache_line != 0) && (!IS_ALIGNED(xfer->data, cache_line) ||
+		!IS_ALIGNED(remaining, cache_line))) {
+		/* Flushing partial cache lines would overwrite data next to a write buffer */
 		return -ENOTSUP;
 	}
 
@@ -1398,6 +1401,7 @@ int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 			sdhc_standard_power_off(dev);
 			io->clock = 0;
 		} else {
+			data->init_clocks_needed = true;
 			ret = sdhc_standard_power_on(dev);
 			if (ret != 0) {
 				goto out;
@@ -1453,6 +1457,16 @@ int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 		io->bus_width = ios->bus_width;
 	}
 
+	if (data->init_clocks_needed) {
+		/* Delay 74 clock cycles for SD card initialization */
+		uint32_t delay_us =
+			MAX(DIV_ROUND_UP(SDHC_STANDARD_INIT_CLOCK_CYCLES * USEC_PER_SEC,
+			    ios->clock), SDHC_STANDARD_MIN_INIT_DELAY_US);
+
+		k_usleep(delay_us);
+		data->init_clocks_needed = false;
+	}
+
 out:
 	k_mutex_unlock(&data->lock);
 
@@ -1496,7 +1510,8 @@ int sdhc_standard_execute_tuning(const struct device *dev)
 	control |= SDHC_HOST_CTRL2_EXEC_TUNING;
 	sdhc_standard_write16(dev, SDHC_REG_HOST_CTRL2, control);
 
-	do {
+	/* Per SDMMC spec, tuning should complete within 40 attempts */
+	for (uint32_t i = 0; i < SDHC_STANDARD_TUNING_MAX_ATTEMPTS; i++) {
 		ret = sdhc_standard_wait_inhibit(
 			dev, SDHC_PRESENT_STATE_CMD_INHIBIT | SDHC_PRESENT_STATE_DAT_INHIBIT,
 			SDHC_STANDARD_TUNING_TIMEOUT_MS);
@@ -1522,8 +1537,14 @@ int sdhc_standard_execute_tuning(const struct device *dev)
 			break;
 		}
 
+		ret = -ETIMEDOUT;
 		control = sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2);
-	} while ((control & SDHC_HOST_CTRL2_EXEC_TUNING) != 0U);
+		if ((control & SDHC_HOST_CTRL2_EXEC_TUNING) == 0) {
+			/* Tuning has completed */
+			ret = 0;
+			break;
+		}
+	}
 
 	if (ret != 0) {
 		/* Abort tuning and use the fixed sampling clock */
